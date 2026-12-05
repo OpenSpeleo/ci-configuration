@@ -146,6 +146,7 @@ class WorkerIdentity:
             for name in (
                 launcher,
                 "install-scheduled-host.py",
+                "update-worker.py",
                 "run-scheduled-slot.py",
                 "setup-ci-runner.py",
                 "ci-runner-packages.json",

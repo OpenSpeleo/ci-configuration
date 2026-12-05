@@ -26,7 +26,7 @@ from scaleset import RequestFailed, ScaleSet, listen
 logger = logging.getLogger(__name__)
 
 
-def agent_app(store, identities=None):
+def agent_app(store, identities=None, worker_zip=None):
     def peer_name(request):
         peer = request.transport.get_extra_info("peercert") or {}
         names = [v for k, v in peer.get("subjectAltName", ()) if k == "DNS"]
@@ -72,6 +72,26 @@ def agent_app(store, identities=None):
             headers={"Cache-Control": "no-store"},
         )
 
+    async def update(request):
+        host = peer_name(request)
+        if host.startswith("enroll.") or host not in store.hosts:
+            raise web.HTTPForbidden()
+        owner = request.headers.get("X-Update-ID", "")
+        if not re.fullmatch("[0-9a-f]{32}", owner):
+            raise web.HTTPBadRequest(text="Invalid update ID")
+        if request.method == "DELETE":
+            store.end_update(host, owner)
+            return web.Response(status=204)
+        try:
+            store.begin_update(host, owner, int(time.time()))
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc)) from None
+        try:
+            return worker_zip(host, store.hosts[host])
+        except Exception:
+            store.end_update(host, owner)
+            raise
+
     async def sync(request):
         host = peer_name(request)
         if host.startswith("enroll.") or host not in store.hosts:
@@ -108,6 +128,9 @@ def agent_app(store, identities=None):
         )
 
     app = web.Application(client_max_size=4097)
+    if worker_zip:
+        app.router.add_post("/v1/hosts/update", update)
+        app.router.add_delete("/v1/hosts/update", update)
     if identities:
         app.router.add_post("/v1/hosts/enroll", enroll)
     app.router.add_post("/v1/slots/sync", sync)
@@ -208,7 +231,11 @@ async def run():
         stack.callback(store.db.close)
         await serve(
             stack,
-            agent_app(store, setup.identities if setup else None),
+            agent_app(
+                store,
+                setup.identities if setup else None,
+                setup.worker_zip if setup else None,
+            ),
             "0.0.0.0",
             9443,
             tls,

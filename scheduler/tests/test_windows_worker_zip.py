@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from inventory import Inventory
 from main import agent_app
@@ -33,8 +34,23 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
             tls.load_cert_chain(identities.server("127.0.0.1"))
             store = Inventory(":memory:", {})
             self.addCleanup(store.db.close)
+
+            def worker_zip(name, info):
+                return web.Response(
+                    body=identities.bundle(
+                        name,
+                        {
+                            **info,
+                            "url": str(server.make_url("/")).rstrip("/"),
+                            "cache_url": "http://127.0.0.1:5000/",
+                        },
+                    )
+                )
+
             server = TestServer(
-                agent_app(store, identities), host="127.0.0.1", scheme="https"
+                agent_app(store, identities, worker_zip),
+                host="127.0.0.1",
+                scheme="https",
             )
             await server.start_server(ssl=tls)
             self.addAsyncCleanup(server.close)
@@ -79,6 +95,29 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     store.snapshot()["machines"],
                     [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
+                )
+                updater = root / "extracted ZIP/update-worker.py"
+                updater.write_bytes(updater.read_bytes() + b"\n# previous download\n")
+                for expected in (f"Updated {host}", f"{host} is up to date"):
+                    upgrade = await asyncio.create_subprocess_exec(
+                        sys.executable,
+                        str(updater),
+                        env={**os.environ, "LOCALAPPDATA": str(root)},
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                    )
+                    result, _ = await asyncio.wait_for(
+                        upgrade.communicate(), timeout=180
+                    )
+                    self.assertEqual(
+                        upgrade.returncode, 0, result.decode(errors="replace")
+                    )
+                    self.assertIn(expected.encode(), result)
+                self.assertEqual(
+                    updater.read_bytes(),
+                    (
+                        Path(__file__).resolve().parents[2] / "scripts/update-worker.py"
+                    ).read_bytes(),
                 )
                 for n in (1, 2):
                     label = f"org.openspeleo.scheduler.{host}.{n}"

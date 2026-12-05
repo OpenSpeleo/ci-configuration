@@ -39,10 +39,27 @@ fails, the window shows the task result and the latest error from the slot’s
 supervisor and deployment addresses. The launcher provisions the requested slots
 in per-account directories, starts them, and installs a macOS LaunchAgent for
 each slot at login. Windows slots run in a background session at system startup,
-before sign-in. To upgrade existing Windows slots, run the new installer with
-the same machine name and process count, then restart Windows once the jobs
-finish. Use the provisioned Python and build tools already installed on the
-workers.
+before sign-in. Use the provisioned Python and build tools already installed on
+the workers.
+
+### Update an installed worker
+
+Pull the scheduler image on the NAS with `docker compose up -d --pull always`.
+Keep `update-worker.py` from the initial ZIP on each worker. For machines
+installed before the updater was bundled, download
+[update-worker.py](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/update-worker.py)
+once. Run it as the original CI user, using an elevated PowerShell on Windows:
+
+- macOS: `python3 update-worker.py`
+- Windows: `python update-worker.py`
+
+The script discovers the installed services and authenticates to the NAS using
+their host certificate. It updates its own file from the container, installs the
+scheduler’s worker scripts and service definitions, and starts the slots with
+the existing machine name and capacity. A busy machine reports its active work
+and can be updated after the job finishes. An unchanged installation reports
+that it is up to date. Runner binaries and machine-wide build tools remain under
+their respective provisioning procedures.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.

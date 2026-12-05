@@ -25,6 +25,7 @@ class Inventory:
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
             CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS host_claims(host TEXT PRIMARY KEY, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS host_updates(host TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TEMP TABLE configured_hosts(host TEXT PRIMARY KEY, slots INTEGER NOT NULL);
             CREATE TEMP VIEW current_slots AS
               SELECT s.* FROM slots s JOIN configured_hosts h ON h.host=s.host
@@ -95,6 +96,32 @@ class Inventory:
         self.hosts[name] = {"pool": pool, "slots": slots}
         self.capacity[pool] += slots - (old["slots"] if old else 0)
 
+    def begin_update(self, host, owner, now):
+        with self.db:
+            self.db.execute("DELETE FROM host_updates WHERE expires<=?", (now,))
+            existing = self.db.execute(
+                "SELECT owner FROM host_updates WHERE host=?", (host,)
+            ).fetchone()
+            if existing and existing[0] != owner:
+                raise ValueError("An update is already running on this machine.")
+            if self.db.execute(
+                "SELECT 1 FROM current_slots WHERE host=? AND lease<>''", (host,)
+            ).fetchone():
+                raise ValueError(
+                    "A worker has a job. Run the updater again when it finishes."
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO host_updates VALUES(?,?,?)",
+                (host, owner, now + 900),
+            )
+            self.db.execute("UPDATE slots SET available=0 WHERE host=?", (host,))
+
+    def end_update(self, host, owner):
+        with self.db:
+            self.db.execute(
+                "DELETE FROM host_updates WHERE host=? AND owner=?", (host, owner)
+            )
+
     def ready(self):
         recent = self.db.execute(
             "SELECT DISTINCT pool FROM current_slots WHERE seen>=?",
@@ -113,6 +140,10 @@ class Inventory:
             report.get("available", False),
         )
         with self.db:
+            if self.db.execute(
+                "SELECT 1 FROM host_updates WHERE host=? AND expires>?", (name, now)
+            ).fetchone():
+                available = False
             lease, issued = self.db.execute(
                 "SELECT lease,issued FROM slots WHERE host=? AND slot=?", (name, slot)
             ).fetchone()

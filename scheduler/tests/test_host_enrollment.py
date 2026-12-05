@@ -7,7 +7,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from inventory import Inventory
 from main import agent_app
@@ -21,7 +21,11 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
             identity = WorkerIdentity(root)
             store = Inventory(root / "inventory.db", {})
             self.addCleanup(store.db.close)
-            server = TestServer(agent_app(store, identity))
+            server = TestServer(
+                agent_app(
+                    store, identity, lambda name, cfg: web.json_response({"host": name})
+                )
+            )
             tls = ssl.create_default_context(
                 ssl.Purpose.CLIENT_AUTH, cadata=identity.ca_pem.decode()
             )
@@ -82,6 +86,46 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
                         )
                     ).status,
                     403,
+                )
+                upgrade = server.make_url("/v1/hosts/update")
+                headers = {"X-Update-ID": "a" * 32}
+                self.assertEqual(
+                    (await http.post(upgrade, headers=headers, ssl=kit)).status, 403
+                )
+                self.assertEqual(
+                    await (await http.post(upgrade, headers=headers, ssl=named)).json(),
+                    {"host": "studio"},
+                )
+                self.assertEqual(
+                    (
+                        await http.post(
+                            upgrade, headers={"X-Update-ID": "b" * 32}, ssl=named
+                        )
+                    ).status,
+                    409,
+                )
+                self.assertEqual(
+                    (await http.post(sync, json=report, ssl=named)).status, 204
+                )
+                self.assertFalse(
+                    store.db.execute(
+                        "SELECT available FROM slots WHERE host='studio' AND slot=3"
+                    ).fetchone()[0]
+                )
+                self.assertEqual(
+                    (await http.delete(upgrade, headers=headers, ssl=named)).status, 204
+                )
+                await http.post(sync, json=report, ssl=named)
+                self.assertTrue(
+                    store.db.execute(
+                        "SELECT available FROM slots WHERE host='studio' AND slot=3"
+                    ).fetchone()[0]
+                )
+                store.db.execute(
+                    "UPDATE slots SET lease='job' WHERE host='studio' AND slot=3"
+                )
+                self.assertEqual(
+                    (await http.post(upgrade, headers=headers, ssl=named)).status, 409
                 )
                 reopened = Inventory(root / "inventory.db", {})
                 self.addCleanup(reopened.db.close)
