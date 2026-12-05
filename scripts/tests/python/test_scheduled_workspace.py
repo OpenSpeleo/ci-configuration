@@ -20,16 +20,30 @@ class ScheduledWorkspaceTests(unittest.TestCase):
             root = Path(tmp).resolve()
             (root / "bin").mkdir()
             (root / "externals").mkdir()
+            hook = (
+                root
+                / "Application Support"
+                / (
+                    "ci-runner-cleanup.ps1"
+                    if os.name == "nt"
+                    else "ci-runner-cleanup.sh"
+                )
+            )
+            config = {
+                "CUSTOM_ACTIONS_RESULTS_URL": "http://cache/",
+                "ACTIONS_RUNNER_HOOK_JOB_STARTED": str(hook),
+                "ACTIONS_RUNNER_HOOK_JOB_COMPLETED": str(hook),
+            }
             for outcome in (0, 1):
                 with patch.object(slot.subprocess, "Popen") as spawn:
-                    child = slot.launch_job(
-                        root, {"CUSTOM_ACTIONS_RESULTS_URL": "http://cache/"}, "test"
-                    )
+                    child = slot.launch_job(root, config, "test")
                     child.poll.return_value = outcome
                     call = spawn.call_args
                     job = call.kwargs["cwd"]
                     env = call.kwargs["env"]
                     self.assertEqual(env["CUSTOM_ACTIONS_RESULTS_URL"], "http://cache/")
+                    self.assertNotIn("ACTIONS_RUNNER_HOOK_JOB_STARTED", env)
+                    self.assertNotIn("ACTIONS_RUNNER_HOOK_JOB_COMPLETED", env)
                     self.assertEqual(Path(env["CI_RUNNER_ROOT"]), job)
                     for key in (
                         "CI_RUNNER_CACHE_ROOT",

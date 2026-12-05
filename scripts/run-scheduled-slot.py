@@ -91,11 +91,21 @@ def launch_job(root, env, jit):
             / "bin"
             / ("Runner.Listener.exe" if os.name == "nt" else "Runner.Listener")
         )
+        # Persistent runners clean their shared checkout with hooks. Scheduled jobs
+        # own this entire tree and reclaim it only after the listener exits.
+        child_env = env.copy()
+        for phase in ("STARTED", "COMPLETED"):
+            key = f"ACTIONS_RUNNER_HOOK_JOB_{phase}"
+            if Path(child_env.get(key, "")).name in (
+                "ci-runner-cleanup.sh",
+                "ci-runner-cleanup.ps1",
+            ):
+                del child_env[key]
         return subprocess.Popen(
             [listener, "run"],
             cwd=job,
             env={
-                **env,
+                **child_env,
                 **{key: str(value) for key, value in local_env.items()},
                 "ACTIONS_RUNNER_INPUT_JITCONFIG": jit,
             },
