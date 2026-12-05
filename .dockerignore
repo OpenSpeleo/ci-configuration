@@ -8,6 +8,7 @@
 !scheduler/tests/
 !scheduler/tests/*.py
 !scripts/
+!scripts/start.cmd
 !scripts/start.ps1
 !scripts/start.sh
 !scripts/*scheduled*.py

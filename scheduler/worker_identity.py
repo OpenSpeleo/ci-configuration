@@ -137,6 +137,8 @@ class WorkerIdentity:
             launcher = (
                 "start.ps1" if config["pool"] == "ospl-windows-x64" else "start.sh"
             )
+            if launcher == "start.ps1":
+                archive.write(scripts / "start.cmd", "start.cmd")
             for name in (
                 launcher,
                 "install-scheduled-host.py",

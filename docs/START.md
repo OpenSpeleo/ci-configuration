@@ -29,11 +29,14 @@ file. Set a private password in the file before starting the service. Open
 
 Download the host ZIP under **Worker setup for load balancing**. Extract it on
 the matching machine and run the launcher once as the CI account. The Mac uses
-`bash start.sh`. Windows uses `.\start.ps1` in PowerShell. Each ZIP contains its
-client credentials, installer, runner supervisor and deployment addresses. The
-launcher provisions both slots in per-account directories, starts them, and
-installs a macOS LaunchAgent or Windows scheduled task for each slot at login.
-Use the provisioned Python and build tools already installed on the workers.
+`bash start.sh`. On Windows, double-click `start.cmd` in the extracted folder.
+Setup starts both tasks and waits for each slot to receive a fresh
+acknowledgement from the NAS. If startup fails, the window shows the task result
+and the latest error from the slot’s `agent.log`. Each ZIP contains its client
+credentials, installer, runner supervisor and deployment addresses. The launcher
+provisions both slots in per-account directories, starts them, and installs a
+macOS LaunchAgent or Windows scheduled task for each slot at login. Use the
+provisioned Python and build tools already installed on the workers.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.

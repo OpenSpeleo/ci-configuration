@@ -7,6 +7,7 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -131,6 +132,7 @@ def run(args):
     child = None
     lease = ""
     finished = ""
+    last_error = None
     while True:
         if child is not None and child.poll() is not None:
             print(f"{lease} exited with status {child.returncode}", flush=True)
@@ -151,9 +153,13 @@ def run(args):
         try:
             with urlopen(request, context=tls, timeout=45) as response:
                 assignment = json.load(response) if response.status == 200 else None
+                (root / ".scheduler-heartbeat").touch()
+                last_error = None
                 finished = ""
         except (HTTPError, URLError, TimeoutError, ConnectionError) as exc:
-            print(f"Scheduler unavailable: {exc}", flush=True)
+            if str(exc) != last_error:
+                print(f"Scheduler unavailable at {args.url}: {exc}", flush=True)
+                last_error = str(exc)
             time.sleep(5)
             continue
         if assignment:
@@ -180,6 +186,11 @@ if __name__ == "__main__":
     parser.add_argument("--slot", required=True, type=int)
     for option in ("url", "ca", "cert", "key"):
         parser.add_argument("--" + option, required=True)
+    parser.add_argument("--log", type=Path)
     args = parser.parse_args()
+    if args.log:
+        log = args.log.open("w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"Starting slot {args.slot} for {args.url}", flush=True)
     with own_slot(args.root):
         run(args)

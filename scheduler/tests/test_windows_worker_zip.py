@@ -1,0 +1,88 @@
+"""Launch the downloaded Windows ZIP and verify the dashboard sees both slots."""
+
+import asyncio
+import io
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from uuid import uuid4
+
+from aiohttp.test_utils import TestServer
+from inventory import Inventory
+from main import agent_app
+from worker_identity import WorkerIdentity
+
+
+@unittest.skipUnless(os.name == "nt", "Requires Windows Task Scheduler")
+class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_installer_connects_two_scheduled_tasks(self):
+        host = "windows-test-" + uuid4().hex[:12]
+        config = {"pool": "ospl-windows-x64", "slots": 2}
+        with tempfile.TemporaryDirectory(prefix="OpenSpeleo worker ") as temp:
+            root = Path(temp).resolve()
+            identities = WorkerIdentity(root / "identity")
+            tls = ssl.create_default_context(
+                ssl.Purpose.CLIENT_AUTH, cadata=identities.ca_pem.decode()
+            )
+            tls.verify_mode = ssl.CERT_REQUIRED
+            tls.load_cert_chain(identities.server("127.0.0.1"))
+            store = Inventory(":memory:", {host: config})
+            self.addCleanup(store.db.close)
+            server = TestServer(agent_app(store), host="127.0.0.1", scheme="https")
+            await server.start_server(ssl=tls)
+            self.addAsyncCleanup(server.close)
+            bundle = identities.bundle(
+                host,
+                {
+                    **config,
+                    "url": str(server.make_url("/")).rstrip("/"),
+                    "cache_url": "http://127.0.0.1:5000/",
+                },
+            )
+            with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                archive.extractall(root / "extracted ZIP")
+            for n in (1, 2):
+                slot = root / "OpenSpeleo" / "scheduler" / host / "slots" / str(n)
+                (slot / "bin").mkdir(parents=True)
+                (slot / "bin/Runner.Listener.exe").touch()
+                (slot / ".env").write_text(f"CI_RUNNER_ROOT={slot}\n")
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    "cmd.exe",
+                    "/d",
+                    "/c",
+                    "start.cmd",
+                    cwd=root / "extracted ZIP",
+                    env={
+                        **os.environ,
+                        "LOCALAPPDATA": str(root),
+                        "PATH": str(Path(sys.executable).parent)
+                        + os.pathsep
+                        + os.environ["PATH"],
+                    },
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                output, _ = await asyncio.wait_for(process.communicate(), timeout=150)
+                self.assertEqual(process.returncode, 0, output.decode(errors="replace"))
+                self.assertIn(b"all 2 slots received a heartbeat", output)
+                self.assertEqual(
+                    store.snapshot()["machines"],
+                    [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
+                )
+            finally:
+                for n in (1, 2):
+                    task = f"org.openspeleo.scheduler.{host}.{n}"
+                    for cmd in (["/End", "/TN", task], ["/Delete", "/TN", task, "/F"]):
+                        await asyncio.to_thread(
+                            subprocess.run,
+                            ["schtasks.exe", *cmd],
+                            capture_output=True,
+                            check=False,
+                        )

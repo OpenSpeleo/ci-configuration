@@ -102,6 +102,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             win_response = await ui.post("/setup/workers/windows-2")
             with zipfile.ZipFile(io.BytesIO(await win_response.read())) as bundle:
                 self.assertTrue(bundle.read("start.ps1"))
+                self.assertTrue(bundle.read("start.cmd"))
                 self.assertEqual(
                     json.loads(bundle.read("worker.json"))["host"], "windows-2"
                 )

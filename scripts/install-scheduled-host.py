@@ -51,6 +51,15 @@ def install():
             shutil.copyfile(SOURCE / name, dest)
             dest.chmod(0o600)
 
+    scheduled_slots = []
+    powershell = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(bundle / "start.ps1"),
+    ]
     for slot in range(1, cfg["slots"] + 1):
         root = base / "slots" / str(slot)
         listener = (
@@ -89,21 +98,18 @@ def install():
         label = f"org.openspeleo.scheduler.{cfg['host']}.{slot}"
         if windows:
             subprocess.run(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-File",
-                    str(SOURCE / "start.ps1"),
-                    "-RegisterSlot",
-                    label,
-                ],
+                [*powershell, "-RegisterSlot", label],
                 env={
                     **os.environ,
                     "OSPL_SLOT_EXE": sys.executable,
-                    "OSPL_SLOT_ARGS": subprocess.list2cmdline(args),
+                    "OSPL_SLOT_ROOT": str(root),
+                    "OSPL_SLOT_ARGS": subprocess.list2cmdline(
+                        ["-u", *args, "--log", str(root / "agent.log")]
+                    ),
                 },
                 check=True,
             )
+            scheduled_slots.append({"root": str(root), "label": label})
         else:
             folder = Path.home() / "Library/LaunchAgents"
             folder.mkdir(exist_ok=True, parents=True)
@@ -135,6 +141,18 @@ def install():
                 )
         print(
             f"Installed {cfg['host']} slot {slot} for the current account.", flush=True
+        )
+
+    if windows:
+        print(f"Waiting for both agents to connect to {cfg['url']} ...", flush=True)
+        subprocess.run(
+            [*powershell, "-VerifySlots"],
+            check=True,
+            env={
+                **os.environ,
+                "OSPL_VERIFY_SLOTS": json.dumps(scheduled_slots),
+                "OSPL_SCHEDULER_URL": cfg["url"],
+            },
         )
 
 
