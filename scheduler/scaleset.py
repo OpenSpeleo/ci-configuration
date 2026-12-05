@@ -61,16 +61,11 @@ class RequestFailed(Exception):
         super().__init__(f"GitHub returned HTTP {status}")
 
 
-class ScaleSet:
-    def __init__(self, http, config, private_key, pool):
+class GitHubInstallation:
+    def __init__(self, http, config, private_key):
         self.http = http
         self.config = config
         self.key = private_key
-        self.pool = pool
-        self.connection = {}
-        self.refresh_lock = asyncio.Lock()
-        self.path = None
-        self.session = None
 
     async def request(self, method, url, auth, **kwargs):
         headers = {"Authorization": auth, **kwargs.pop("headers", {})}
@@ -83,7 +78,7 @@ class ScaleSet:
                 raise RequestFailed(response.status)
             return await response.json(content_type=None, loads=decode_payload)
 
-    async def authenticate(self):
+    def target_parts(self):
         cfg = self.config
         target = URL(cfg["github_url"])
         parts = target.path.strip("/").split("/")
@@ -93,6 +88,10 @@ class ScaleSet:
             or not all(parts)
         ):
             raise ValueError("Expected a GitHub organization or repository URL")
+        return parts
+
+    async def installation_token(self):
+        cfg = self.config
         now = int(time.time())
         signed = jwt.encode(
             {"iat": now - 60, "exp": now + 480, "iss": cfg["app_client_id"]},
@@ -108,13 +107,29 @@ class ScaleSet:
             / "access_tokens",
             "Bearer " + signed,
         )
+        return install["token"]
+
+
+class ScaleSet(GitHubInstallation):
+    def __init__(self, http, config, private_key, pool):
+        super().__init__(http, config, private_key)
+        self.pool = pool
+        self.connection = {}
+        self.refresh_lock = asyncio.Lock()
+        self.path = None
+        self.session = None
+
+    async def authenticate(self):
+        parts = self.target_parts()
+        target = self.config["github_url"]
+        token = await self.installation_token()
         scope = API / ("orgs" if len(parts) == 1 else "repos")
         for part in parts:
             scope = scope / part
         registration = await self.request(
             "POST",
             scope / "actions/runners/registration-token",
-            "Bearer " + install["token"],
+            "Bearer " + token,
         )
         self.connection = await self.request(
             "POST",

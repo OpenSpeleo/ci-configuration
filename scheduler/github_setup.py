@@ -102,7 +102,11 @@ class GitHubSetup:
                 "active": False,
                 "url": "https://github.com/OpenSpeleo/ci-configuration",
             },
-            "default_permissions": {"administration": "write", "metadata": "read"},
+            "default_permissions": {
+                "administration": "write",
+                "metadata": "read",
+                "organization_self_hosted_runners": "read",
+            },
         }
         return request.app[RENDER](
             "register.html",

@@ -19,7 +19,8 @@ import dashboard
 from aiohttp import web
 from github_setup import GitHubSetup
 from inventory import Inventory
-from scaleset import RequestFailed, ScaleSet, listen
+from registered_runners import RegisteredRunners
+from scaleset import GitHubInstallation, RequestFailed, ScaleSet, listen
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ async def serve(stack, app, host, port, tls=None):
 
 async def run():
     store = None
+    monitor = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -104,7 +106,11 @@ async def run():
         ui = dashboard.application(
             os.getenv("DASHBOARD_USERNAME"),
             os.getenv("DASHBOARD_PASSWORD"),
-            lambda: store.snapshot() if store else {"configured": False},
+            lambda: (
+                {**store.snapshot(), **monitor.snapshot()}
+                if store and monitor
+                else {"configured": False}
+            ),
             setup=setup,
         )
         await serve(stack, ui, "0.0.0.0", 8080)
@@ -146,6 +152,7 @@ async def run():
         tls.verify_mode = ssl.CERT_REQUIRED
         tls.load_cert_chain(cert_path, key_path)
         store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
+        monitor = RegisteredRunners(GitHubInstallation(http, cfg, private_key))
         stack.callback(store.db.close)
         await serve(stack, agent_app(store), "0.0.0.0", 9443, tls)
         async with asyncio.TaskGroup() as listeners:
@@ -155,6 +162,7 @@ async def run():
                 )
                 for name, capacity in store.capacity.items()
             ]
+            tasks.append(listeners.create_task(monitor.poll()))
             await stop.wait()
             for task in tasks:
                 task.cancel()

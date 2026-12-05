@@ -12,7 +12,7 @@ file. Set a private password in the file before starting the service. Open
 `http://<NAS-IP>:8090` from your LAN. Workers connect over mutual TLS on port
 9444 after GitHub setup.
 
-## Connect GitHub and enroll hosts
+## Connect GitHub
 
 1. Open the dashboard, sign in and click **Connect GitHub**. The scheduler uses
    the dashboard hostname for the worker TLS certificate. If accessing the UI
@@ -23,13 +23,23 @@ file. Set a private password in the file before starting the service. Open
    scheduler. The scheduler looks up the installation ID itself. You can resume
    an interrupted installation from the dashboard. The browser must be signed in
    with an account allowed to register and install apps for OpenSpeleo.
-3. Under **Worker credentials**, download the ZIP for each physical host and
+
+The dashboard reads organization and repository runner registrations every 30
+seconds and shows runners with the `self-hosted` label. Register or remove them
+in GitHub as usual. For an existing GitHub App, set **Organization permissions →
+Self-hosted runners → Read-only**, then approve the permission change in the
+organization installation settings. Monitoring requires only the GitHub
+connection.
+
+## Optional native worker setup for scheduler placement
+
+1. Under **Worker credentials**, download the ZIP for each physical host and
    extract it on that host. It contains its client certificate, private key and
    the server CA. The default inventory gives two slots each to `mac-1`,
    `windows-1`, and `windows-2`. Slots show configured capacity; a heartbeat
    confirms a worker is online. Each machine uses its own bundle. Re-download a
    host bundle to renew its certificate before the annual expiry.
-4. Prepare each native slot with the
+2. Prepare each native slot with the
    [worker installer](WORKERS.md#prepare-each-native-instance). Use its own
    runner directory and sccache port. Start one polling process per slot under
    the provisioned runner account. For example, on a Mac:
@@ -46,7 +56,7 @@ file. Set a private password in the file before starting the service. Open
    python3 scripts/run-scheduled-slot.py --root C:\ospl-runners\slot-1 --slot 1 --url https://nas.example:9444 --ca C:\ospl-tls\server-ca.pem --cert C:\ospl-tls\host.pem --key C:\ospl-tls\host-key.pem
    ```
 
-5. Check readiness and dispatch **Qualify self-hosted workers** for each pool
+3. Check readiness and dispatch **Qualify self-hosted workers** for each pool
    before enabling its production route:
 
    ```sh
@@ -81,9 +91,9 @@ every three seconds. For each connected scale set it shows GitHub's running
 count, assigned jobs waiting for a runner, and available requests. Job lists
 show observed requests, names, host assignment when known, workflow run links
 and recent completion results. Totals come from GitHub's scale-set statistics
-and can include jobs whose detail events were missed. Host slots show startup,
-idle, finishing and heartbeat loss independently. Completion history retains
-seven days, displaying the latest 25 attempts.
+and can include jobs whose detail events were missed. The runner table shows the
+name, OS, labels and online, busy or offline status reported by GitHub.
+Completion history retains seven days, displaying the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so
