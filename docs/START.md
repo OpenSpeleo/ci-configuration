@@ -59,6 +59,13 @@ A job waits when all eligible slots are busy.
 
 ## Operation
 
+Each scheduled job receives a fresh runner execution directory. Its checkout,
+`_work` tree, temporary files and slot-managed local caches are removed after
+the listener exits, before the slot accepts more work. Remote Actions cache
+entries remain on the NAS. The host retains its installed tools, runner package,
+supervisor and connection credentials. An upgraded supervisor reclaims the
+previous slot-local work and cache directories on its first idle startup.
+
 The named Docker volume holds slot reservations across container restarts. Each
 native supervisor keeps a local lease marker while its runner executes. If the
 supervisor exits unexpectedly, inspect the slot’s listener and worker processes

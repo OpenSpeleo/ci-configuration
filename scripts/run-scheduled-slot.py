@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import ssl
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
@@ -30,6 +31,79 @@ def own_slot(root):
         yield
 
 
+def remove_job_tree(path):
+    """Reclaim an owned job tree, including read-only checkout files on Windows."""
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"Refusing redirected cleanup directory: {path}")
+    if not path.exists():
+        return
+
+    def retry_readonly(function, name, error):
+        if os.name != "nt" or not isinstance(error[1], PermissionError):
+            raise error[1]
+        target = Path(name)
+        if target.is_symlink() or not target.resolve().is_relative_to(path):
+            raise error[1]
+        target.chmod(stat.S_IWRITE | stat.S_IREAD)
+        function(name)
+
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path, onerror=retry_readonly)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(1)
+
+
+def launch_job(root, env, jit):
+    """Start the listener from a clean, disposable copy of the runner package."""
+    job = root / "current-job"
+    job.mkdir(mode=0o700)
+    try:
+        for directory in ("bin", "externals"):
+            shutil.copytree(root / directory, job / directory, symlinks=True)
+        cache = job / "cache"
+        cache.mkdir()
+        temp = job / "tmp"
+        temp.mkdir()
+        local_env = {
+            "CI_RUNNER_ROOT": job,
+            "CI_RUNNER_CACHE_ROOT": cache,
+            "SCCACHE_DIR": cache / "sccache",
+            "RUNNER_TOOL_CACHE": cache / "tools",
+            "AGENT_TOOLSDIRECTORY": cache / "tools",
+            "XDG_CACHE_HOME": cache,
+            "CARGO_HOME": cache / "cargo",
+            "UV_CACHE_DIR": cache / "uv",
+            "PIP_CACHE_DIR": cache / "pip",
+            "BUN_INSTALL_CACHE_DIR": cache / "bun",
+            "npm_config_cache": cache / "npm",
+            "PREK_HOME": cache / "prek",
+            "TMP": temp,
+            "TEMP": temp,
+            "TMPDIR": temp,
+        }
+        listener = (
+            job
+            / "bin"
+            / ("Runner.Listener.exe" if os.name == "nt" else "Runner.Listener")
+        )
+        return subprocess.Popen(
+            [listener, "run"],
+            cwd=job,
+            env={
+                **env,
+                **{key: str(value) for key, value in local_env.items()},
+                "ACTIONS_RUNNER_INPUT_JITCONFIG": jit,
+            },
+        )
+    except Exception:
+        remove_job_tree(job)
+        raise
+
+
 def run(args):
     root = args.root.resolve(strict=True)
     if urlsplit(args.url).scheme != "https":
@@ -51,12 +125,16 @@ def run(args):
     marker = root / ".scheduler-lease"
     if marker.exists():
         raise RuntimeError(f"Check for a surviving runner before clearing {marker}")
+    # Migrate idle scheduled slots and clear any abandoned pre-launch data.
+    for directory in ("current-job", "_work", "persistent-cache"):
+        remove_job_tree(root / directory)
     child = None
     lease = ""
     finished = ""
     while True:
         if child is not None and child.poll() is not None:
             print(f"{lease} exited with status {child.returncode}", flush=True)
+            remove_job_tree(root / "current-job")
             marker.unlink()
             finished, child, lease = lease, None, ""
         report = {
@@ -86,11 +164,12 @@ def run(args):
                 journal.write(lease)
                 journal.flush()
                 os.fsync(journal.fileno())
-            child = subprocess.Popen(
-                [listener, "run"],
-                cwd=root,
-                env={**env, "ACTIONS_RUNNER_INPUT_JITCONFIG": assignment["jit"]},
-            )
+            try:
+                child = launch_job(root, env, assignment["jit"])
+            except Exception:
+                # No child was started. Release the local interlock so startup can retry.
+                marker.unlink()
+                raise
             print(f"Started {lease}", flush=True)
         time.sleep(3)
 

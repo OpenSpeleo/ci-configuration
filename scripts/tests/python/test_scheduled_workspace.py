@@ -1,0 +1,142 @@
+"""Check the job filesystem across successive runner launches."""
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "slot", Path(__file__).parents[2] / "run-scheduled-slot.py"
+)
+slot = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(slot)
+
+
+class ScheduledWorkspaceTests(unittest.TestCase):
+    def test_each_runner_starts_clean_after_success_or_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "bin").mkdir()
+            (root / "externals").mkdir()
+            for outcome in (0, 1):
+                with patch.object(slot.subprocess, "Popen") as spawn:
+                    child = slot.launch_job(
+                        root, {"CUSTOM_ACTIONS_RESULTS_URL": "http://cache/"}, "test"
+                    )
+                    child.poll.return_value = outcome
+                    call = spawn.call_args
+                    job = call.kwargs["cwd"]
+                    env = call.kwargs["env"]
+                    self.assertEqual(env["CUSTOM_ACTIONS_RESULTS_URL"], "http://cache/")
+                    self.assertEqual(Path(env["CI_RUNNER_ROOT"]), job)
+                    for key in (
+                        "CI_RUNNER_CACHE_ROOT",
+                        "SCCACHE_DIR",
+                        "CARGO_HOME",
+                        "TMP",
+                    ):
+                        self.assertTrue(Path(env[key]).is_relative_to(job))
+                    for folder in (job / "_work", Path(env["CI_RUNNER_CACHE_ROOT"])):
+                        folder.mkdir(exist_ok=True)
+                        marker = folder / "previous-job"
+                        self.assertFalse(marker.exists())
+                        marker.write_text("old build")
+                    self.assertIsNotNone(child.poll())
+                    slot.remove_job_tree(job)
+                    self.assertFalse(job.exists())
+            with (
+                patch.object(
+                    slot.subprocess, "Popen", side_effect=OSError("launch failed")
+                ),
+                self.assertRaises(OSError),
+            ):
+                slot.launch_job(root, {}, "test")
+            self.assertFalse((root / "current-job").exists())
+
+    @unittest.skipIf(os.name == "nt", "Fixture listener is a POSIX executable")
+    def test_supervisor_cleans_before_advertising_available(self):
+        import json
+        import subprocess
+        from argparse import Namespace
+        from unittest.mock import MagicMock
+
+        class ReportReceived(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "bin").mkdir()
+            (root / "externals").mkdir()
+            exe = root / "bin/Runner.Listener"
+            exe.write_text(
+                "#!/bin/sh\nmkdir -p _work/repo && touch _work/repo/file && exit 1\n"
+            )
+            exe.chmod(0o700)
+            (root / ".env").write_text(f"CI_RUNNER_ROOT={root}\n")
+            for legacy in ("_work", "persistent-cache"):
+                (root / legacy).mkdir()
+                (root / legacy / "old").touch()
+            args = Namespace(
+                root=root, url="https://nas", ca="", cert="", key="", slot=1
+            )
+
+            def reply(request, **kwargs):
+                report = json.loads(request.data)
+                if report["finished"]:
+                    self.assertEqual(report["finished"], "lease")
+                    self.assertTrue(report["available"])
+                    for folder in (
+                        "current-job",
+                        "_work",
+                        "persistent-cache",
+                        ".scheduler-lease",
+                    ):
+                        self.assertFalse((root / folder).exists())
+                    raise ReportReceived()
+                response = MagicMock()
+                response.__enter__.return_value.status = 200
+                response.__enter__.return_value.read.return_value = (
+                    b'{"lease":"lease","jit":"test"}'
+                )
+                return response
+
+            real_launch = subprocess.Popen
+
+            def start(*args, **kwargs):
+                child = real_launch(*args, **kwargs)
+                self.assertEqual(child.wait(timeout=5), 1)
+                return child
+
+            with (
+                patch.object(slot.ssl, "create_default_context"),
+                patch.object(
+                    slot.shutil,
+                    "disk_usage",
+                    return_value=Namespace(free=100 * 1024**3),
+                ),
+                patch.object(slot.time, "sleep"),
+                patch.object(slot, "urlopen", side_effect=reply),
+                patch.object(slot.subprocess, "Popen", side_effect=start),
+                self.assertRaises(ReportReceived),
+            ):
+                slot.run(args)
+
+    @unittest.skipIf(
+        os.name == "nt", "Creating a directory symlink can require privileges"
+    )
+    def test_cleanup_preserves_external_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            external = root / "another-slot"
+            external.mkdir()
+            job = root / "current-job"
+            job.symlink_to(external, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                slot.remove_job_tree(job)
+            job.unlink()
+            job.mkdir()
+            (job / "link").symlink_to(external, target_is_directory=True)
+            slot.remove_job_tree(job)
+            self.assertTrue(external.is_dir())
