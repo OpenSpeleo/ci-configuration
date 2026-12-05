@@ -1,5 +1,6 @@
 """Persistent runner reservations and observed GitHub job history."""
 
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -92,7 +93,7 @@ class Inventory:
             )
         with self.db:
             if machine:
-                self.bind_machine(machine, name)
+                self.bind_machine(machine, name, pool)
             if persist:
                 self.db.execute("DELETE FROM retired_hosts WHERE host=?", (name,))
             if claim:
@@ -114,18 +115,43 @@ class Inventory:
         self.hosts[name] = {"pool": pool, "slots": slots}
         self.capacity[pool] += slots - (old["slots"] if old else 0)
 
-    def bind_machine(self, machine, host):
-        row = self.db.execute(
-            "SELECT host FROM machines WHERE id=? OR host=?", (machine, host)
+    def bind_machine(self, machine, host, pool):
+        previous = self.db.execute(
+            "SELECT id FROM machines WHERE host=?", (host,)
         ).fetchone()
-        if (
-            row
-            and not self.db.execute(
-                "SELECT 1 FROM machines WHERE id=? AND host=?", (machine, host)
-            ).fetchone()
-        ):
-            raise ValueError(f"Machine registration already exists as {row[0]}.")
-        self.db.execute("INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host))
+        if pool == "ospl-windows-x64":
+            match = re.fullmatch(r"win:([a-f0-9]{64}):([a-f0-9]{64})", machine)
+            if not match:
+                if previous and previous[0] == machine:
+                    return
+                raise ValueError(
+                    "Download the current Windows Runner ZIP to identify this Windows installation."
+                )
+            machine = "win:" + match[1]
+            legacy = match[2]
+        else:
+            legacy = None
+            if not re.fullmatch(r"[a-f0-9]{64}", machine):
+                raise ValueError("Invalid macOS hardware identifier")
+        owner = self.db.execute(
+            "SELECT host FROM machines WHERE id=?", (machine,)
+        ).fetchone()
+        if owner and owner[0] != host:
+            raise ValueError(
+                f"This installation is registered as {owner[0]}, so it cannot also register as {host}."
+            )
+        if previous and previous[0] != machine:
+            if previous[0] != legacy:
+                raise ValueError(
+                    f"The name {host} belongs to a different installation."
+                )
+            # Enrollment already verified the existing claim or named certificate;
+            # replacement already verified the host's update lease.
+            self.db.execute("UPDATE machines SET id=? WHERE host=?", (machine, host))
+        else:
+            self.db.execute(
+                "INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host)
+            )
 
     def certificate_name(self, host):
         row = self.db.execute(
@@ -203,7 +229,7 @@ class Inventory:
                     "SELECT 1 FROM slots WHERE host=? AND lease<>''", (name,)
                 ).fetchone():
                     raise ValueError("A slot is busy")
-            self.bind_machine(machine, host)
+            self.bind_machine(machine, host, self.hosts[host]["pool"])
             for name in aliases:
                 if self.db.execute(
                     "SELECT 1 FROM machines WHERE host=?", (name,)

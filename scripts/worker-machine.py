@@ -7,6 +7,18 @@ import sys
 import uuid
 
 
+def windows_identity(firmware, installation):
+    installation = uuid.UUID(installation)
+    if installation.int in (0, 2**128 - 1):
+        raise ValueError("Windows MachineGuid is missing")
+    firmware = uuid.UUID(firmware).bytes
+    legacy = hashlib.sha256(b"OpenSpeleo scheduler machine\0" + firmware).hexdigest()
+    current = hashlib.sha256(
+        b"OpenSpeleo Windows installation\0" + installation.bytes + firmware
+    ).hexdigest()
+    return f"win:{current}:{legacy}"
+
+
 def machine_id():
     if sys.platform == "darwin":
         data = subprocess.check_output(
@@ -23,6 +35,16 @@ def machine_id():
             ],
             text=True,
         ).strip()
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Cryptography",
+            0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+        return windows_identity(value, guid)
     else:
         raise RuntimeError("Unsupported worker platform")
     identifier = uuid.UUID(value)

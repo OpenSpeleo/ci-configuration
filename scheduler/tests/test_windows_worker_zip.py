@@ -100,6 +100,7 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
             )
             with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
                 archive.extractall(root / "extracted ZIP")
+            (root / "OpenSpeleo/scheduler/stale-m1/bundles").mkdir(parents=True)
             for n in (1, 2):
                 slot = root / "OpenSpeleo" / "scheduler" / host / "slots" / str(n)
                 (slot / "bin").mkdir(parents=True)

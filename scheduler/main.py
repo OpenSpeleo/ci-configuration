@@ -52,7 +52,7 @@ def agent_app(store, identities=None, worker_zip=None):
                 pool not in ("ospl-windows-x64", "ospl-macos-arm64")
                 or type(slots) is not int
                 or not 1 <= slots <= 64
-                or not re.fullmatch(r"[0-9a-f]{64}", body.get("machine", ""))
+                or not isinstance(body.get("machine"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", claim)
             ):
                 raise ValueError
@@ -99,7 +99,7 @@ def agent_app(store, identities=None, worker_zip=None):
                 if (
                     not isinstance(names, list)
                     or not all(isinstance(n, str) for n in names)
-                    or not re.fullmatch("[a-f0-9]{64}", machine)
+                    or not isinstance(machine, str)
                 ):
                     raise ValueError("Invalid machine replacement")
                 store.replace_machine(host, names, machine, owner, int(time.time()))

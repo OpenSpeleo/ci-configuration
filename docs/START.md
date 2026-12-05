@@ -70,10 +70,12 @@ The updater unregisters the scheduled tasks or LaunchAgents, replaces the worker
 directories, then installs a single machine with the selected name and process
 count. It waits for fresh heartbeats before retiring the other scheduler
 registrations and deleting the old directories. Machine-wide build tools and job
-history are preserved. Enrollment binds a hardware identifier to one scheduler
-name. If legacy names coexist, the updater prefers the single locally claimed
-name or the single custom name over historical defaults. If neither is unique,
-it asks which name to keep before making changes.
+history are preserved. Enrollment binds each macOS hardware identity or Windows
+installation to one scheduler name. Windows combines its installation
+MachineGuid with the firmware UUID so PCs with the same firmware UUID can enroll
+independently. If legacy names coexist, the updater prefers the single locally
+claimed name or the single custom name over historical defaults. If neither is
+unique, it asks which name to keep before making changes.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.

@@ -64,6 +64,11 @@ def enroll(cfg, base):
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             ):
+                if (
+                    not (previous.parent / "server-ca.pem").is_file()
+                    or not (previous.parent / "host-key.pem").is_file()
+                ):
+                    continue
                 if (previous.parent / "server-ca.pem").read_bytes() == (
                     SOURCE / "server-ca.pem"
                 ).read_bytes():
@@ -83,6 +88,44 @@ def enroll(cfg, base):
                 f"Enrollment failed ({exc.code}): {exc.read().decode()}"
             ) from None
     return credentials["cert"].encode(), credentials["key"].encode()
+
+
+def registered_names(windows):
+    if windows:
+        labels = subprocess.check_output(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "$ErrorActionPreference='Stop'; Get-ScheduledTask | Select-Object -ExpandProperty TaskName",
+            ],
+            text=True,
+        ).splitlines()
+    else:
+        labels = [
+            p.stem
+            for p in (Path.home() / "Library/LaunchAgents").glob(
+                "org.openspeleo.scheduler.*.plist"
+            )
+        ]
+        labels.extend(
+            row.split()[-1]
+            for row in subprocess.check_output(
+                ["launchctl", "list"], text=True
+            ).splitlines()
+            if row.split()
+        )
+    return sorted(
+        {
+            m[1]
+            for label in labels
+            if (
+                m := re.fullmatch(
+                    r"org\.openspeleo\.scheduler\.([a-z0-9-]+)\.\d+", label.strip()
+                )
+            )
+        }
+    )
 
 
 def install():
@@ -113,16 +156,12 @@ def install():
         / "scheduler"
         / cfg["host"]
     )
-    if (
-        not cfg.get("replacement")
-        and not cfg.get("upgrade_client")
-        and base.parent.exists()
-    ):
-        for other in base.parent.iterdir():
-            if other.is_dir() and (other / "bundles").is_dir():
-                raise SystemExit(
-                    f"This machine is already installed as {other.name}. Run the launcher with update."
-                )
+    if not cfg.get("replacement") and not cfg.get("upgrade_client"):
+        registered = registered_names(windows)
+        if registered:
+            raise SystemExit(
+                f"This computer has registered worker services for {', '.join(registered)}. Run the launcher with update."
+            )
     if cfg.get("upgrade_client"):
         raise SystemExit(
             "The updater itself has been upgraded. Run the same update command again to replace the machine registration."
