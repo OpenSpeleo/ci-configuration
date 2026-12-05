@@ -1,4 +1,4 @@
-"""Browser-driven GitHub App registration and repository installation discovery."""
+"""Browser-driven GitHub App registration and organization installation discovery."""
 
 import asyncio
 import json
@@ -15,7 +15,8 @@ from worker_identity import WorkerIdentity, publish
 from yarl import URL
 
 logger = logging.getLogger(__name__)
-REPOSITORY = "OpenSpeleo/TitanMesh-StrataCore"
+ORGANIZATION = "OpenSpeleo"
+PLACEMENT_REPOSITORY = "OpenSpeleo/TitanMesh-StrataCore"
 HOSTS = {
     "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
     "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
@@ -166,7 +167,7 @@ class GitHubSetup:
             algorithm="RS256",
         )
         async with self.http.get(
-            f"https://api.github.com/repos/{REPOSITORY}/installation",
+            f"https://api.github.com/orgs/{ORGANIZATION}/installation",
             headers={"Authorization": "Bearer " + token},
             allow_redirects=False,
         ) as response:
@@ -179,7 +180,7 @@ class GitHubSetup:
                 return
             installation = await response.json()
         cfg = {
-            "github_url": "https://github.com/" + REPOSITORY,
+            "github_url": "https://github.com/" + PLACEMENT_REPOSITORY,
             "app_client_id": self.app["client_id"],
             "app_installation_id": int(installation["id"]),
             "hosts": HOSTS,

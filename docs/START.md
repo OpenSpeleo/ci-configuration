@@ -19,12 +19,13 @@ file. Set a private password in the file before starting the service. Open
    through a localhost tunnel, expand **Worker connection address** and enter
    the NAS address the physical workers will use.
 2. Select **Continue to GitHub**, create the proposed OpenSpeleo app and install
-   it on **TitanMesh-StrataCore**. GitHub returns the app key directly to the
-   scheduler. The scheduler looks up the installation ID itself. You can resume
-   an interrupted installation from the dashboard. The browser must be signed in
-   with an account allowed to register and install apps for OpenSpeleo.
+   it for the **OpenSpeleo organization**. GitHub returns the app key directly
+   to the scheduler. The scheduler looks up the installation ID itself. You can
+   resume an interrupted installation from the dashboard. The browser must be
+   signed in with an account allowed to register and install apps for
+   OpenSpeleo.
 
-The dashboard reads organization and repository runner registrations every 30
+The dashboard reads OpenSpeleo organization runner registrations every 30
 seconds and shows runners with the `self-hosted` label. Register or remove them
 in GitHub as usual. For an existing GitHub App, set **Organization permissions →
 Self-hosted runners → Read-only**, then approve the permission change in the

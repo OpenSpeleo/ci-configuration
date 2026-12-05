@@ -30,11 +30,8 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
             side_effect=[
                 {"runners": pages},
                 {"runners": [second]},
-                {"runners": [first]},
                 RequestFailed(403),
-                {"runners": []},
                 {"runners": [registration(3)]},
-                {"runners": []},
             ]
         )
         monitor = RegisteredRunners(api)
@@ -45,7 +42,7 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
             ["Busy", "Offline"],
         )
         await monitor.refresh()
-        self.assertTrue(monitor.snapshot()["runner_errors"])
+        self.assertTrue(monitor.snapshot()["runner_error"])
         self.assertEqual(len(monitor.snapshot()["registered_runners"]), 2)
         await monitor.refresh()
         self.assertEqual(
@@ -55,5 +52,9 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
             ],
             [("runner-3", "Idle")],
         )
-        self.assertFalse(monitor.snapshot()["runner_errors"])
-        api.installation_token.assert_awaited_once()
+        self.assertFalse(monitor.snapshot()["runner_error"])
+        self.assertEqual(api.installation_token.await_count, 2)
+        self.assertEqual(
+            {call.args[1].path for call in api.request.await_args_list},
+            {"/orgs/org/actions/runners"},
+        )

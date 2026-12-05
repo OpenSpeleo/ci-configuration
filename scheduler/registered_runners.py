@@ -10,22 +10,21 @@ from scaleset import API, RequestFailed
 class RegisteredRunners:
     def __init__(self, installation):
         self.api = installation
-        parts = installation.target_parts()
-        self.scopes = {"organization": API / "orgs" / parts[0]}
-        if len(parts) == 2:
-            self.scopes["repository"] = API / "repos" / parts[0] / parts[1]
-        self.rows = {}
-        self.errors = {}
+        self.endpoint = (
+            API / "orgs" / installation.target_parts()[0] / "actions/runners"
+        )
+        self.rows = None
+        self.error = None
         self.token = None
         self.renew_at = 0
 
-    async def read(self, scope):
+    async def read(self):
         runners = {}
         page = 1
         while True:
             result = await self.api.request(
                 "GET",
-                scope / "actions/runners",
+                self.endpoint,
                 "Bearer " + self.token,
                 params={"per_page": 100, "page": page},
             )
@@ -45,23 +44,22 @@ class RegisteredRunners:
             page += 1
 
     async def refresh(self):
-        for name, scope in self.scopes.items():
-            try:
-                if not self.token or time.monotonic() >= self.renew_at:
-                    self.token = await self.api.installation_token()
-                    self.renew_at = time.monotonic() + 3000
-                self.rows[name] = await self.read(scope)
-                self.errors.pop(name, None)
-            except RequestFailed as exc:
-                if exc.status == 401:
-                    self.token = None
-                self.errors[name] = (
-                    "To see organization runners, grant the GitHub App read access to the organization's Self-hosted runners permission and approve the update."
-                    if name == "organization" and exc.status in (403, 404)
-                    else f"GitHub returned HTTP {exc.status} for {name} runners."
-                )
-            except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
-                self.errors[name] = f"Could not refresh {name} runners from GitHub."
+        try:
+            if not self.token or time.monotonic() >= self.renew_at:
+                self.token = await self.api.installation_token()
+                self.renew_at = time.monotonic() + 3000
+            self.rows = await self.read()
+            self.error = None
+        except RequestFailed as exc:
+            if exc.status in (401, 403):
+                self.token = None
+            self.error = (
+                "GitHub denied access to organization runners. Check the app’s Self-hosted runners read permission and installation approval."
+                if exc.status in (403, 404)
+                else f"GitHub returned HTTP {exc.status} for organization runners."
+            )
+        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
+            self.error = "Could not refresh organization runners from GitHub."
 
     async def poll(self):
         while True:
@@ -69,13 +67,11 @@ class RegisteredRunners:
             await asyncio.sleep(30)
 
     def snapshot(self):
-        merged = {}
-        for rows in self.rows.values():
-            merged.update(rows)
         return {
             "registered_runners": sorted(
-                merged.values(), key=lambda r: (r["os"], r["name"].casefold())
+                (self.rows or {}).values(),
+                key=lambda r: (r["os"], r["name"].casefold()),
             ),
-            "runner_errors": list(self.errors.values()),
-            "runner_inventory_read": bool(self.rows),
+            "runner_error": self.error,
+            "runner_inventory_read": self.rows is not None,
         }

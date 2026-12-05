@@ -17,9 +17,9 @@ and pulls `ghcr.io/openspeleo/ci-configuration:latest`.
 docker compose up -d --pull always
 ```
 
-Sign in and select **Connect GitHub**. Approve and install the app on
-TitanMesh-StrataCore. The scheduler generates worker TLS credentials and saves
-the GitHub registration in the named volume.
+Sign in and select **Connect GitHub**. Approve and install the app for the
+OpenSpeleo organization. The scheduler generates worker TLS credentials and
+saves the GitHub registration in the named volume.
 
 Open the live activity dashboard at `http://<NAS-IP>:8090` for queue depth,
 running jobs, host slots and recent completions.
