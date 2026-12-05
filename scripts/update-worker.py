@@ -63,14 +63,17 @@ def installations():
             continue
         host = match[1]
         base = folder / "OpenSpeleo/scheduler" / host
-        cert = Path(args[args.index("--cert") + 1])
+        cert, key, ca = (
+            Path(args[args.index(flag) + 1]) for flag in ("--cert", "--key", "--ca")
+        )
         if not cert.resolve().is_relative_to((base / "bundles").resolve()):
             continue
         if host not in hosts:
             url = args[args.index("--url") + 1]
             if not url.startswith("https://"):
                 raise ValueError("Worker requires an HTTPS scheduler address")
-            hosts[host] = (base, url.rstrip("/"), cert.parent, [])
+            hosts[host] = (base, url.rstrip("/"), [], [])
+        hosts[host][2].append((cert, key, ca))
         hosts[host][3].append(label)
     if not hosts:
         raise SystemExit("No installed workers found for this account.")
@@ -202,10 +205,37 @@ def service_update(labels):
         raise
 
 
+def worker_tls(base, credentials, launcher_dir):
+    """Load a host keypair and the NAS trust anchor before replacing any services."""
+    candidates = list(credentials)
+    for cert in sorted(
+        (base / "bundles").glob("*/host.pem"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ):
+        candidates.append(
+            (cert, cert.with_name("host-key.pem"), cert.with_name("server-ca.pem"))
+        )
+    # A platform ZIP contains the deployment CA even when it has no named host key.
+    authorities = list(dict.fromkeys(ca for _, _, ca in candidates))
+    authorities.append(launcher_dir / "server-ca.pem")
+    for cert, key, ca in candidates:
+        if not cert.is_file() or not key.is_file():
+            continue
+        authority = next((p for p in (ca, *authorities) if p.is_file()), None)
+        if authority:
+            tls = ssl.create_default_context(cafile=str(authority))
+            tls.load_cert_chain(cert, key)
+            return tls
+    searched = ", ".join(map(str, authorities))
+    raise SystemExit(
+        f"{base.name}: could not find a complete installed host.pem/host-key.pem pair and server-ca.pem. Checked {base / 'bundles'} and the CA paths: {searched}"
+    )
+
+
 def connection(values, owner):
-    _, url, credentials, _ = values
-    tls = ssl.create_default_context(cafile=str(credentials / "server-ca.pem"))
-    tls.load_cert_chain(credentials / "host.pem", credentials / "host-key.pem")
+    base, url, credentials, _ = values
+    tls = worker_tls(base, credentials, Path(__file__).resolve().parent)
 
     def contact(method, payload=None):
         req = urllib.request.Request(

@@ -159,6 +159,13 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     legacy.returncode, 0, legacy_out.decode(errors="replace")
                 )
                 updater = root / "extracted ZIP/update-worker.py"
+                # Keep the deployment CA beside the launcher while removing both
+                # installed copies, as can happen after an interrupted replacement.
+                for machine in (host, alias):
+                    for ca in (
+                        root / "OpenSpeleo/scheduler" / machine / "bundles"
+                    ).glob("*/server-ca.pem"):
+                        ca.unlink()
                 updater.unlink()  # Exercise the standalone launcher bootstrap.
                 for expected in (f"Updated {host}",):
                     upgrade = await asyncio.create_subprocess_exec(
