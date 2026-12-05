@@ -1,0 +1,21 @@
+---
+services:
+  scheduler:
+    image: ghcr.io/openspeleo/ci-configuration:latest
+    environment:
+      DASHBOARD_USERNAME: admin
+      DASHBOARD_PASSWORD: admin
+    restart: unless-stopped
+    ports:
+      - "9443:9443"
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - scheduler-state:/var/lib/ospl
+    healthcheck:
+      test: ["CMD", "/scheduler", "health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  scheduler-state:

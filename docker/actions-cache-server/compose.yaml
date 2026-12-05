@@ -1,0 +1,29 @@
+---
+services:
+  cache-server:
+    image: ghcr.io/dekhtiarjonathan/github-actions-cache-server:latest
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "${CACHE_BIND_ADDRESS:?Set the NAS LAN address}:5000:3000"
+      - "${CACHE_BIND_ADDRESS:?Set the NAS LAN address}:8888:8888"
+    environment:
+      API_BASE_URL: "${CACHE_BASE_URL:?Set the runner-reachable URL}"
+      DASHBOARD_PORT: "8888"
+      DASHBOARD_PUBLIC_URL:
+        "${DASHBOARD_PUBLIC_URL:?Set the dashboard browser URL}"
+      DASHBOARD_ADMIN_USERNAME:
+        "${DASHBOARD_ADMIN_USERNAME:?Set the dashboard username}"
+      DASHBOARD_ADMIN_PASSWORD:
+        "${DASHBOARD_ADMIN_PASSWORD:?Set the dashboard password}"
+      STORAGE_DRIVER: filesystem
+      DB_DRIVER: sqlite
+      CACHE_MAX_SIZE_BYTES: "161061273600"
+      CACHE_CLEANUP_OLDER_THAN_DAYS: "14"
+      MAX_CONCURRENT_MERGES: "2"
+      EAGER_MERGE: "false"
+      ENABLE_DIRECT_DOWNLOADS: "false"
+      SKIP_TOKEN_VALIDATION: "false"
+      DISABLE_CLEANUP_JOBS: "false"
+    volumes:
+      - "${CACHE_DATA_DIR:?Set an absolute SSD directory}:/app/.data"

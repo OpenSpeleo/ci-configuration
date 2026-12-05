@@ -1,0 +1,228 @@
+"""Persistent runner reservations and observed GitHub job history."""
+
+import sqlite3
+import time
+from collections import Counter
+from datetime import UTC, datetime
+from uuid import uuid4
+
+PHASES = ("JobAvailable", "JobAssigned", "JobStarted", "JobCompleted")
+
+
+class Inventory:
+    def __init__(self, path, hosts):
+        if not hosts:
+            raise ValueError("Configure at least one host")
+        self.hosts = hosts
+        self.capacity = Counter()
+        for name, host in hosts.items():
+            if (
+                not name
+                or host["pool"] not in ("ospl-macos-arm64", "ospl-windows-x64")
+                or type(host["slots"]) is not int
+                or not 1 <= host["slots"] <= 64
+            ):
+                raise ValueError("Invalid host inventory")
+            self.capacity[host["pool"]] += host["slots"]
+        self.clients = {}
+        self.stats = {}
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS slots(host TEXT, slot INTEGER, pool TEXT, seen INTEGER DEFAULT 0,
+              available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
+              finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
+            CREATE TABLE IF NOT EXISTS jobs(pool TEXT NOT NULL, request INTEGER NOT NULL, name TEXT NOT NULL,
+              repo TEXT NOT NULL, run INTEGER NOT NULL, runner TEXT NOT NULL, phase INTEGER NOT NULL,
+              result TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(pool,request));
+            CREATE INDEX IF NOT EXISTS jobs_phase_time ON jobs(phase,updated DESC);
+        """)
+        with self.db:
+            self.db.execute("UPDATE slots SET seen=0,available=0")
+            self.db.executemany(
+                """INSERT INTO slots(host,slot,pool) VALUES(?,?,?)
+                ON CONFLICT(host,slot) DO UPDATE SET pool=excluded.pool""",
+                (
+                    (name, i, h["pool"])
+                    for name, h in hosts.items()
+                    for i in range(1, h["slots"] + 1)
+                ),
+            )
+
+    def ready(self):
+        recent = self.db.execute(
+            "SELECT DISTINCT pool FROM slots WHERE seen>=?", (time.time() - 30,)
+        )
+        return set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
+
+    def reserve(self, name, report, now):
+        """A reservation is committed before asynchronous JIT registration begins."""
+        pool = self.hosts[name]["pool"]
+        slot, active, available = (
+            report["slot"],
+            report.get("active", ""),
+            report.get("available", False),
+        )
+        with self.db:
+            lease, issued = self.db.execute(
+                "SELECT lease,issued FROM slots WHERE host=? AND slot=?", (name, slot)
+            ).fetchone()
+            if not active and (now - issued > 90 or report.get("finished") == lease):
+                lease = ""
+            if active and active != lease:
+                raise ValueError("Unexpected lease")
+            self.db.execute(
+                """UPDATE slots SET seen=?,available=?,lease=?,confirmed=?,
+                finishing=CASE WHEN ?='' THEN 0 ELSE finishing END WHERE host=? AND slot=?""",
+                (now, available, lease, bool(active), lease, name, slot),
+            )
+            if lease or not available or pool not in self.clients:
+                return None
+            occupied = self.db.execute(
+                """SELECT count(*) FROM slots WHERE pool=? AND lease<>''
+                AND finishing=0 AND (confirmed OR issued>=?)""",
+                (pool, now - 90),
+            ).fetchone()[0]
+            if occupied >= self.stats[pool]["totalAssignedJobs"]:
+                return None
+            chosen = self.db.execute(
+                """SELECT host FROM slots WHERE pool=? GROUP BY host
+                HAVING sum(available AND seen>=? AND lease='')>0
+                ORDER BY 1.0*sum(lease<>'')/count(*),max(issued),host LIMIT 1""",
+                (pool, now - 30),
+            ).fetchone()[0]
+            if chosen != name:
+                return None
+            lease = f"{name}-{uuid4()}"
+            self.db.execute(
+                "UPDATE slots SET lease=?,issued=?,finishing=0 WHERE host=? AND slot=?",
+                (lease, now, name, slot),
+            )
+            return self.clients[pool], lease
+
+    def record(self, pool, events, stats):
+        now = int(time.time())
+        with self.db:
+            for event in events:
+                kind = event["messageType"]
+                if kind not in PHASES:
+                    continue
+                repo = event.get("repositoryName", "")
+                if repo and "/" not in repo and event.get("ownerName"):
+                    repo = event["ownerName"] + "/" + repo
+                runner = event.get("runnerName", "")
+                self.db.execute(
+                    """INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(pool,request) DO UPDATE SET
+                    name=coalesce(nullif(excluded.name,''),jobs.name),
+                    repo=coalesce(nullif(excluded.repo,''),jobs.repo),
+                    run=coalesce(nullif(excluded.run,0),jobs.run),
+                    runner=coalesce(nullif(excluded.runner,''),jobs.runner),
+                    phase=excluded.phase,result=excluded.result,updated=excluded.updated
+                    WHERE excluded.phase>jobs.phase""",
+                    (
+                        pool,
+                        event["runnerRequestId"],
+                        event.get("jobDisplayName", ""),
+                        repo,
+                        event.get("workflowRunId", 0),
+                        runner,
+                        PHASES.index(kind),
+                        event.get("result", ""),
+                        now,
+                    ),
+                )
+                if kind == "JobCompleted" and runner:
+                    self.db.execute(
+                        "UPDATE slots SET finishing=1 WHERE lease=?", (runner,)
+                    )
+            if stats is not None:
+                running = stats["totalRunningJobs"]
+                if not running:
+                    self.db.execute(
+                        "DELETE FROM jobs WHERE pool=? AND phase=2", (pool,)
+                    )
+                if (
+                    stats["totalAssignedJobs"] == running
+                    and not stats["totalAvailableJobs"]
+                ):
+                    self.db.execute(
+                        "DELETE FROM jobs WHERE pool=? AND phase<2", (pool,)
+                    )
+            self.db.execute(
+                "DELETE FROM jobs WHERE phase=3 AND updated<?", (now - 7 * 86400,)
+            )
+        if stats is not None:
+            self.stats[pool] = stats
+
+    def snapshot(self):
+        pools = []
+        for name in sorted(self.capacity):
+            stats = self.stats.get(name, {})
+            running = stats.get("totalRunningJobs", 0)
+            pools.append(
+                {
+                    "name": name,
+                    "live": name in self.clients,
+                    "running": running,
+                    "queued": max(0, stats.get("totalAssignedJobs", 0) - running),
+                    "available": stats.get("totalAvailableJobs", 0),
+                }
+            )
+        slots, leases = [], {}
+        for row in self.db.execute("SELECT * FROM slots ORDER BY host,slot"):
+            slot = dict(row)
+            if slot["slot"] > self.hosts.get(slot["host"], {}).get("slots", 0):
+                continue
+            if not slot["seen"]:
+                state = "Awaiting host"
+            elif time.time() - slot["seen"] > 30:
+                state = "Offline"
+            elif slot["finishing"]:
+                state = "Finishing"
+            elif slot["confirmed"]:
+                state = "Runner online"
+            elif slot["lease"]:
+                state = "Starting"
+            else:
+                state = "Idle" if slot["available"] else "Unavailable"
+            slot["state"] = state
+            slots.append(slot)
+            if slot["lease"]:
+                leases[slot["lease"]] = slot
+        view = {"configured": True, "pools": pools, "slots": slots}
+        for section, phases, limit in (
+            ("queue", (0, 1), 100),
+            ("active", (2, 2), 100),
+            ("recent", (3, 3), 25),
+        ):
+            jobs = []
+            for row in self.db.execute(
+                """SELECT * FROM jobs WHERE phase BETWEEN ? AND ?
+                    ORDER BY updated DESC,request DESC LIMIT ?""",
+                (*phases, limit),
+            ):
+                j = dict(row)
+                j["state"] = (
+                    "Available",
+                    "Queued",
+                    "Running",
+                    j["result"] or "Completed",
+                )[j["phase"]]
+                j["time"] = datetime.fromtimestamp(j["updated"], UTC).strftime(
+                    "%b %d %H:%M UTC"
+                )
+                j["name"] = j["name"] or f"Job request {j['request']}"
+                j["url"] = (
+                    f"https://github.com/{j['repo']}/actions/runs/{j['run']}"
+                    if j["repo"] and j["run"]
+                    else ""
+                )
+                if section == "active" and (slot := leases.get(j["runner"])):
+                    slot["job"] = j["name"]
+                    if slot["state"] == "Runner online":
+                        slot["state"] = "Running"
+                    j["runner"] = f"{slot['host']} / slot {slot['slot']}"
+                jobs.append(j)
+            view[section] = jobs
+        return view

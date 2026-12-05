@@ -1,0 +1,14 @@
+{% macro joblist(jobs) %}<ul>{% for job in jobs %}<li><div>{% if job.url %}<a href="{{ job.url }}">{{ job.name }}</a>{% else %}<strong>{{ job.name }}</strong>{% endif %}<small>{{ job.repo }} · {{ job.pool }}{% if job.runner %} · {{ job.runner }}{% endif %}</small></div><div class="result">{{ job.state }}<small>{{ job.time }}</small></div></li>{% endfor %}</ul>{% endmacro %}
+{% if not configured %}
+<section class="setup"><h2>Waiting for configuration</h2>{% if install_url %}<p><a href="{{ install_url }}">Install the GitHub App</a> on OpenSpeleo/TitanMesh-StrataCore. This page updates when GitHub confirms the installation.</p>
+{% elif managed %}<form action="/setup/github" method="post"><details><summary>Worker connection address</summary><label>NAS hostname or IP <input name="worker_host" placeholder="Use dashboard hostname"></label></details><button type="submit">Connect GitHub</button></form>{% endif %}</section>
+{% else %}
+<section><h2>Runner pools</h2><div class="pools">{% for pool in pools %}<article><div class="pool-title"><h3>{{ pool.name }}</h3>{% if pool.live %}<span class="status on">Connected</span>{% else %}<span class="status">Connecting</span>{% endif %}</div><dl><div><dt>Queued</dt><dd>{% if pool.live %}{{ pool.queued }}{% else %}—{% endif %}</dd></div><div><dt>Running</dt><dd>{% if pool.live %}{{ pool.running }}{% else %}—{% endif %}</dd></div><div><dt>Available requests</dt><dd>{% if pool.live %}{{ pool.available }}{% else %}—{% endif %}</dd></div></dl></article>{% endfor %}</div><p class="note">Queued counts jobs assigned to a pool and waiting for a runner.</p></section>
+{% endif %}
+<div class="split"><section><h2>Queue</h2>{% if queue %}{{ joblist(queue) }}{% else %}<p class="empty">No queued jobs observed.</p>{% endif %}</section><section><h2>Currently running</h2>{% if active %}{{ joblist(active) }}{% else %}<p class="empty">No running jobs observed.</p>{% endif %}</section></div>
+<section><h2>Host slots</h2>{% if slots %}<div class="scroll"><table><thead><tr><th>Host</th><th>Slot</th><th>Pool</th><th>Status</th><th>Current job</th></tr></thead><tbody>{% for slot in slots %}<tr><td>{{ slot.host }}</td><td>{{ slot.slot }}</td><td class="mono">{{ slot.pool }}</td><td>{{ slot.state }}</td><td>{% if slot.job %}{{ slot.job }}{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">Host slots appear when the inventory is configured.</p>{% endif %}</section>
+<section><h2>Recent completions</h2>{% if recent %}{{ joblist(recent) }}{% else %}<p class="empty">No completed jobs recorded.</p>{% endif %}</section>
+
+{% if configured and managed %}<section><h2>Worker credentials</h2>
+{% for host in host_names %}<form action="/setup/workers/{{ host }}" method="post"><button type="submit">Download {{ host }} credentials</button></form>{% endfor %}
+</section>{% endif %}

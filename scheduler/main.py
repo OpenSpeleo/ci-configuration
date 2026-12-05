@@ -1,0 +1,173 @@
+#!/app/.venv/bin/python
+"""Start the native runner controller, or probe its health/readiness."""
+
+import asyncio
+import json
+import logging
+import os
+import signal
+import ssl
+import sys
+import time
+from contextlib import AsyncExitStack
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import aiohttp
+import dashboard
+from aiohttp import web
+from github_setup import GitHubSetup
+from inventory import Inventory
+from scaleset import RequestFailed, ScaleSet, listen
+
+logger = logging.getLogger(__name__)
+
+
+def agent_app(store):
+    async def sync(request):
+        peer = request.transport.get_extra_info("peercert") or {}
+        names = [v for k, v in peer.get("subjectAltName", ()) if k == "DNS"]
+        if len(names) != 1 or names[0] not in store.hosts:
+            raise web.HTTPForbidden()
+        host = names[0]
+        try:
+            report = await request.json()
+            if (
+                not isinstance(report, dict)
+                or type(report.get("slot")) is not int
+                or not 1 <= report["slot"] <= store.hosts[host]["slots"]
+                or type(report.get("available", False)) is not bool
+                or any(
+                    not isinstance(report.get(k, ""), str)
+                    for k in ("active", "finished")
+                )
+            ):
+                raise ValueError("Invalid slot report")
+        except (ValueError, UnicodeError):
+            raise web.HTTPBadRequest(text="Invalid slot report") from None
+        try:
+            assignment = store.reserve(host, report, int(time.time()))
+        except ValueError:
+            raise web.HTTPConflict(text="Unexpected lease") from None
+        if assignment is None:
+            return web.Response(status=204)
+        client, lease = assignment
+        try:
+            jit = await client.jit(lease)
+        except (RequestFailed, aiohttp.ClientError, TimeoutError, KeyError, ValueError):
+            logger.warning("JIT registration failed for %s", lease)
+            raise web.HTTPServiceUnavailable(text="Registration failed") from None
+        return web.json_response(
+            {"lease": lease, "jit": jit}, headers={"Cache-Control": "no-store"}
+        )
+
+    app = web.Application(client_max_size=4097)
+    app.router.add_post("/v1/slots/sync", sync)
+    return app
+
+
+async def serve(stack, app, host, port, tls=None):
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
+    await runner.setup()
+    stack.push_async_callback(runner.cleanup)
+    await web.TCPSite(runner, host, port, ssl_context=tls).start()
+
+
+async def run():
+    store = None
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+
+    async def probe(request):
+        ready = request.path == "/health" or (store and store.ready())
+        return web.Response(status=200 if ready else 503)
+
+    config_path = Path("/etc/ospl/scheduler.json")
+    secrets = Path("/run/secrets/ospl")
+    async with AsyncExitStack() as stack:
+        http = await stack.enter_async_context(
+            aiohttp.ClientSession(
+                headers={"User-Agent": "OpenSpeleo-ci-configuration"},
+                timeout=aiohttp.ClientTimeout(total=30),
+            )
+        )
+        setup = (
+            None
+            if config_path.exists()
+            else GitHubSetup("/var/lib/ospl/identity", http)
+        )
+        if setup:
+            config_path = setup.config_path
+        ui = dashboard.application(
+            os.getenv("DASHBOARD_USERNAME"),
+            os.getenv("DASHBOARD_PASSWORD"),
+            lambda: store.snapshot() if store else {"configured": False},
+            setup=setup,
+        )
+        await serve(stack, ui, "0.0.0.0", 8080)
+        health = web.Application()
+        health.router.add_get("/health", probe)
+        health.router.add_get("/ready", probe)
+        await serve(stack, health, "127.0.0.1", 9080)
+        logger.info("Dashboard ready")
+        while not config_path.is_file():
+            try:
+                if setup and setup.app:
+                    try:
+                        await setup.discover()
+                    except (aiohttp.ClientError, TimeoutError) as exc:
+                        logger.warning(
+                            "GitHub installation lookup unavailable (%s)",
+                            type(exc).__name__,
+                        )
+                    if config_path.exists():
+                        break
+                await asyncio.wait_for(stop.wait(), timeout=10)
+                return
+            except TimeoutError:
+                continue
+        cfg = json.loads(config_path.read_text())
+        if not cfg.get("app_client_id") or int(cfg["app_installation_id"]) < 1:
+            raise ValueError("Configure the GitHub App credentials")
+        if setup:
+            private_key = setup.app["pem"].encode()
+            secrets = setup.root
+            cert_path = key_path = setup.identities.server(setup.app["worker_host"])
+        else:
+            private_key = (secrets / "github-app.pem").read_bytes()
+            cert_path, key_path = secrets / "server.pem", secrets / "server-key.pem"
+        tls = ssl.create_default_context(
+            ssl.Purpose.CLIENT_AUTH, cafile=str(secrets / "agents-ca.pem")
+        )
+        tls.minimum_version = ssl.TLSVersion.TLSv1_3
+        tls.verify_mode = ssl.CERT_REQUIRED
+        tls.load_cert_chain(cert_path, key_path)
+        store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
+        stack.callback(store.db.close)
+        await serve(stack, agent_app(store), "0.0.0.0", 9443, tls)
+        async with asyncio.TaskGroup() as listeners:
+            tasks = [
+                listeners.create_task(
+                    listen(ScaleSet(http, cfg, private_key, name), capacity, store)
+                )
+                for name, capacity in store.capacity.items()
+            ]
+            await stop.wait()
+            for task in tasks:
+                task.cancel()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] in (["health"], ["ready"]):
+        try:
+            with urlopen("http://127.0.0.1:9080/" + sys.argv[1], timeout=2):
+                sys.exit(0)
+        except (URLError, TimeoutError):
+            sys.exit(1)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    asyncio.run(run())

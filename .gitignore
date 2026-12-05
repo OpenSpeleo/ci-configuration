@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+/secrets/
+/config/scheduler.json
+/config/self-hosted-runner.env
+
+.venv/

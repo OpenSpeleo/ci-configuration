@@ -1,0 +1,10 @@
+{
+  "github_url": "https://github.com/OpenSpeleo/TitanMesh-StrataCore",
+  "app_client_id": "replace-with-client-id",
+  "app_installation_id": 1,
+  "hosts": {
+    "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
+    "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
+    "mac-2": {"pool": "ospl-macos-arm64", "slots": 2}
+  }
+}

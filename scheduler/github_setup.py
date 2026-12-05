@@ -1,0 +1,188 @@
+"""Browser-driven GitHub App registration and repository installation discovery."""
+
+import asyncio
+import json
+import logging
+import re
+import secrets
+import time
+from ipaddress import ip_address
+from pathlib import Path
+
+import jwt
+from aiohttp import web
+from worker_identity import WorkerIdentity, publish
+from yarl import URL
+
+logger = logging.getLogger(__name__)
+REPOSITORY = "OpenSpeleo/TitanMesh-StrataCore"
+HOSTS = {
+    "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
+    "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
+    "mac-2": {"pool": "ospl-macos-arm64", "slots": 2},
+}
+REGISTER = "https://github.com/organizations/OpenSpeleo/settings/apps/new"
+
+
+class GitHubSetup:
+    def __init__(self, root, http):
+        self.root = Path(root)
+        self.http = http
+        self.identities = WorkerIdentity(self.root)
+        self.app_path = self.root / "github-app.json"
+        self.config_path = self.root / "scheduler.json"
+        self.app = (
+            json.loads(self.app_path.read_bytes()) if self.app_path.exists() else None
+        )
+        self.pending = None
+        self.lock = asyncio.Lock()
+
+    def status(self):
+        return {
+            "managed": True,
+            "host_names": sorted(HOSTS),
+            "install_url": self.app["html_url"] + "/installations/new"
+            if self.app
+            else None,
+        }
+
+    def register_routes(self, ui):
+        ui.router.add_post("/setup/github", self.begin)
+        ui.router.add_get("/setup/github/callback", self.complete)
+        ui.router.add_get("/setup/github/installed", self.installed)
+        ui.router.add_post("/setup/workers/{host}", self.download)
+
+    async def begin(self, request):
+        if self.app:
+            return web.Response(
+                status=303,
+                headers={"Location": self.app["html_url"] + "/installations/new"},
+            )
+        origin = request.url.origin()
+        if request.headers.get("X-Forwarded-Proto") == "https":
+            origin = origin.with_scheme("https")
+        form = await request.post()
+        hostname = str(form.get("worker_host") or origin.host).strip()
+        try:
+            ip_address(hostname)
+            valid = True
+        except ValueError:
+            valid = len(hostname) <= 253 and all(
+                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+                for part in hostname.split(".")
+            )
+        if not valid:
+            raise web.HTTPBadRequest(text="Enter a NAS hostname or IP address")
+        token = secrets.token_urlsafe(32)
+        self.pending = (
+            token,
+            request["dashboard_session"],
+            time.monotonic() + 3600,
+            hostname,
+        )
+        manifest = {
+            "name": "OpenSpeleo CI " + secrets.token_hex(3),
+            "url": "https://github.com/OpenSpeleo/ci-configuration",
+            "public": False,
+            "redirect_url": str(origin / "setup/github/callback"),
+            "setup_url": str(origin / "setup/github/installed"),
+            "hook_attributes": {
+                "active": False,
+                "url": "https://github.com/OpenSpeleo/ci-configuration",
+            },
+            "default_permissions": {"administration": "write", "metadata": "read"},
+        }
+        return request.app[RENDER](
+            "register.html",
+            {
+                "action": str(URL(REGISTER).with_query(state=token)),
+                "manifest": json.dumps(manifest),
+            },
+        )
+
+    async def complete(self, request):
+        async with self.lock:
+            pending = self.pending
+            if (
+                not pending
+                or not secrets.compare_digest(
+                    request.query.get("state", "").encode(), pending[0].encode()
+                )
+                or request["dashboard_session"] != pending[1]
+                or time.monotonic() > pending[2]
+            ):
+                raise web.HTTPForbidden(
+                    text="Registration expired. Start again from the dashboard."
+                )
+            code = request.query.get("code", "")
+            if not code or not code.isalnum():
+                raise web.HTTPBadRequest(text="Missing GitHub registration code")
+            async with self.http.post(
+                f"https://api.github.com/app-manifests/{code}/conversions",
+                allow_redirects=False,
+            ) as response:
+                if response.status != 201:
+                    raise web.HTTPBadGateway(
+                        text="GitHub declined the registration code. Start again."
+                    )
+                app = await response.json()
+            if app["owner"]["login"].lower() != "openspeleo" or URL(
+                app["html_url"]
+            ).origin() != URL("https://github.com"):
+                raise web.HTTPForbidden(text="Expected an OpenSpeleo GitHub App")
+            saved = {k: app[k] for k in ("client_id", "pem", "html_url")}
+            saved["worker_host"] = pending[3]
+            publish(self.app_path, json.dumps(saved).encode())
+            self.app = saved
+            self.pending = None
+            return web.Response(
+                status=303,
+                headers={"Location": saved["html_url"] + "/installations/new"},
+            )
+
+    async def discover(self):
+        if not self.app or self.config_path.exists():
+            return
+        now = int(time.time())
+        token = jwt.encode(
+            {"iat": now - 60, "exp": now + 480, "iss": self.app["client_id"]},
+            self.app["pem"],
+            algorithm="RS256",
+        )
+        async with self.http.get(
+            f"https://api.github.com/repos/{REPOSITORY}/installation",
+            headers={"Authorization": "Bearer " + token},
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                if response.status != 404:
+                    logger.warning(
+                        "GitHub installation discovery returned HTTP %d",
+                        response.status,
+                    )
+                return
+            installation = await response.json()
+        cfg = {
+            "github_url": "https://github.com/" + REPOSITORY,
+            "app_client_id": self.app["client_id"],
+            "app_installation_id": int(installation["id"]),
+            "hosts": HOSTS,
+        }
+        self.identities.server(self.app["worker_host"])
+        publish(self.config_path, json.dumps(cfg).encode())
+
+    async def installed(self, request):
+        return web.Response(status=303, headers={"Location": "/"})
+
+    async def download(self, request):
+        host = request.match_info["host"]
+        if host not in HOSTS or not self.config_path.exists():
+            raise web.HTTPNotFound()
+        return web.Response(
+            body=self.identities.bundle(host),
+            content_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{host}-tls.zip"'},
+        )
+
+
+RENDER = web.AppKey("render_setup", object)

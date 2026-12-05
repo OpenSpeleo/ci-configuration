@@ -1,0 +1,87 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from inventory import Inventory
+
+POOL = "ospl-macos-arm64"
+
+
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "scheduler.db"
+        self.hosts = {h: {"pool": POOL, "slots": 2} for h in ("m1", "m2")}
+        self.store = Inventory(self.path, self.hosts)
+        self.addCleanup(self.store.db.close)
+        self.now = int(time.time())
+        for h in self.hosts:
+            for slot in (1, 2):
+                self.poll(h, slot)
+        self.store.clients[POOL] = object()
+        self.stats = {
+            "totalAvailableJobs": 0,
+            "totalAssignedJobs": 2,
+            "totalRunningJobs": 0,
+        }
+        self.store.record(POOL, [], self.stats)
+
+    def poll(self, host, slot=1, **extra):
+        return self.store.reserve(
+            host, {"slot": slot, "available": True, **extra}, self.now
+        )
+
+    def test_burst_balance_and_deduplication(self):
+        self.assertTrue(self.store.ready())
+        _, lease = self.poll("m1")
+        self.assertIsNone(self.poll("m1", 2))
+        self.assertIsNotNone(self.poll("m2"))
+        self.assertIsNone(self.poll("m1"))
+        self.assertIsNone(self.poll("m1", active=lease))
+        with self.assertRaises(ValueError):
+            self.poll("m1", active="wrong lease")
+
+    def test_restart_keeps_reservations_and_history(self):
+        _, lease = self.poll("m1")
+        self.stats["totalRunningJobs"] = 1
+        event = {
+            "messageType": "JobStarted",
+            "runnerRequestId": 23,
+            "jobDisplayName": "Test <models>",
+            "runnerName": lease,
+            "ownerName": "example",
+            "repositoryName": "repo",
+            "workflowRunId": 60,
+        }
+        self.store.record(POOL, [event, event], self.stats)
+        v = self.store.snapshot()
+        self.assertEqual((v["pools"][0]["queued"], len(v["active"])), (1, 1))
+        self.assertEqual(v["active"][0]["runner"], "m1 / slot 1")
+        self.assertEqual(v["slots"][0]["job"], "Test <models>")
+        self.stats["totalRunningJobs"] = 0
+        self.store.record(
+            POOL,
+            [{**event, "messageType": "JobCompleted", "result": "success"}, event],
+            self.stats,
+        )
+        reopened = Inventory(self.path, self.hosts)
+        self.addCleanup(reopened.db.close)
+        self.assertFalse(reopened.ready())
+        self.assertEqual(reopened.snapshot()["recent"][0]["state"], "success")
+        self.assertEqual(
+            reopened.db.execute(
+                "SELECT lease FROM slots WHERE host='m1' AND slot=1"
+            ).fetchone()[0],
+            lease,
+        )
+        self.assertIsNone(
+            reopened.reserve("m1", {"slot": 1, "finished": lease}, self.now)
+        )
+        self.assertEqual(
+            reopened.db.execute(
+                "SELECT lease FROM slots WHERE host='m1' AND slot=1"
+            ).fetchone()[0],
+            "",
+        )
