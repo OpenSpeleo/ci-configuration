@@ -194,6 +194,14 @@ def update(host, base, url, credentials, labels):
             newest = archive.read("update-worker.py")
             if script.read_bytes() != newest:
                 publish(script, newest)
+            if launcher := os.environ.get("OSPL_UPDATE_LAUNCHER"):
+                path = Path(launcher).resolve()
+                expected = "start.cmd" if WINDOWS else "start.sh"
+                if path != script.with_name(expected):
+                    raise ValueError("Unexpected update launcher path")
+                latest_launcher = archive.read(expected)
+                if path.read_bytes() != latest_launcher:
+                    publish(path, latest_launcher)
             marker = base / "installed-update"
             if marker.exists() and marker.read_text() == revision:
                 print(f"{host} is up to date.")

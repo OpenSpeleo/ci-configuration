@@ -97,12 +97,22 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
                 )
                 updater = root / "extracted ZIP/update-worker.py"
-                updater.write_bytes(updater.read_bytes() + b"\n# previous download\n")
+                updater.unlink()  # Exercise a standalone launcher on an existing installation.
                 for expected in (f"Updated {host}", f"{host} is up to date"):
                     upgrade = await asyncio.create_subprocess_exec(
-                        sys.executable,
-                        str(updater),
-                        env={**os.environ, "LOCALAPPDATA": str(root)},
+                        "cmd.exe",
+                        "/d",
+                        "/c",
+                        "start.cmd",
+                        "update",
+                        cwd=updater.parent,
+                        env={
+                            **os.environ,
+                            "LOCALAPPDATA": str(root),
+                            "PATH": str(Path(sys.executable).parent)
+                            + os.pathsep
+                            + os.environ["PATH"],
+                        },
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                     )

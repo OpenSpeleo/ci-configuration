@@ -45,13 +45,19 @@ the workers.
 ### Update an installed worker
 
 Pull the scheduler image on the NAS with `docker compose up -d --pull always`.
-Keep `update-worker.py` from the initial ZIP on each worker. For machines
-installed before the updater was bundled, download
-[update-worker.py](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/update-worker.py)
-once. Run it as the original CI user, using an elevated PowerShell on Windows:
+Run the launcher as the original CI user, using an elevated PowerShell on
+Windows:
 
-- macOS: `python3 update-worker.py`
-- Windows: `python update-worker.py`
+- macOS: `./start.sh update`
+- Windows: `.\start.cmd update`
+
+For an older installation, save the current
+[macOS launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.sh)
+or
+[Windows launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.cmd)
+once in a writable folder. On macOS, use `chmod +x start.sh` once after
+downloading. A standalone launcher retrieves its verified updater on first use.
+Subsequent updates refresh the launcher and updater from the scheduler.
 
 The script discovers the installed services and authenticates to the NAS using
 their host certificate. It updates its own file from the container, installs the
