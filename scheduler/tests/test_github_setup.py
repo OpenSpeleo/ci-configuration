@@ -65,6 +65,10 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 response.headers["Location"], app["html_url"] + "/installations/new"
             )
             recovered = GitHubSetup(root, api)
+            self.assertEqual(
+                recovered.status()["app_permissions_url"],
+                "https://github.com/organizations/OpenSpeleo/settings/apps/test-scheduler/permissions",
+            )
             api.get.return_value = reply(404, {})
             await recovered.discover()
             self.assertFalse(recovered.config_path.exists())

@@ -54,6 +54,16 @@ class GitHubSetup:
         return {
             "managed": True,
             "host_names": sorted(self.hosts),
+            "app_permissions_url": str(
+                URL("https://github.com")
+                / "organizations"
+                / ORGANIZATION
+                / "settings/apps"
+                / URL(self.app["html_url"]).name
+                / "permissions"
+            )
+            if self.app
+            else None,
             "install_url": self.app["html_url"] + "/installations/new"
             if self.app
             else None,

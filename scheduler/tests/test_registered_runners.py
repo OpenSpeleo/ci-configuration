@@ -21,6 +21,7 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         api = Mock()
+        api.config = {"app_installation_id": 123}
         api.target_parts.return_value = ["org", "repo"]
         api.installation_token = AsyncMock(return_value="token")
         first = registration(1, "Self-Hosted", busy=True)
@@ -42,6 +43,11 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
             ["Busy", "Offline"],
         )
         await monitor.refresh()
+        self.assertTrue(monitor.snapshot()["runner_permission_denied"])
+        self.assertEqual(
+            monitor.snapshot()["installation_settings_url"],
+            "https://github.com/organizations/org/settings/installations/123",
+        )
         self.assertTrue(monitor.snapshot()["runner_error"])
         self.assertEqual(len(monitor.snapshot()["registered_runners"]), 2)
         await monitor.refresh()
@@ -52,6 +58,7 @@ class RegistrationMonitorTests(unittest.IsolatedAsyncioTestCase):
             ],
             [("runner-3", "Idle")],
         )
+        self.assertFalse(monitor.snapshot()["runner_permission_denied"])
         self.assertFalse(monitor.snapshot()["runner_error"])
         self.assertEqual(api.installation_token.await_count, 2)
         self.assertEqual(

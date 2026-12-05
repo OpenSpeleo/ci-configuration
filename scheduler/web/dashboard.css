@@ -8,3 +8,6 @@
 .login-card input{color:var(--text);background:var(--bg);border:1px solid var(--rule)}
 .login-card button{margin-top:24px;background:var(--green);color:#10221a;font-weight:650;border:0;cursor:pointer}
 .login-card .login-error{color:#ffb3ab;margin:12px 0 0}.signout{margin-left:auto}.signout button{border:1px solid var(--rule);background:var(--surface);color:var(--text);padding:4px 12px;cursor:pointer}
+
+.permission-actions{display:flex;align-items:center;flex-wrap:wrap;gap:1rem;margin-block:12px}
+.permission-button{display:inline-block;padding:8px 14px;border-radius:6px;background:var(--green);color:var(--bg);font-weight:650;text-decoration:none}

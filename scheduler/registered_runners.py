@@ -5,6 +5,7 @@ import time
 
 import aiohttp
 from scaleset import API, RequestFailed
+from yarl import URL
 
 
 class RegisteredRunners:
@@ -13,6 +14,16 @@ class RegisteredRunners:
         self.endpoint = (
             API / "orgs" / installation.target_parts()[0] / "actions/runners"
         )
+        org = installation.target_parts()[0]
+        self.org_settings = (
+            URL("https://github.com") / "organizations" / org / "settings"
+        )
+        self.installation_url = (
+            self.org_settings
+            / "installations"
+            / str(installation.config["app_installation_id"])
+        )
+        self.permission_denied = False
         self.rows = None
         self.error = None
         self.token = None
@@ -44,6 +55,7 @@ class RegisteredRunners:
             page += 1
 
     async def refresh(self):
+        self.permission_denied = False
         try:
             if not self.token or time.monotonic() >= self.renew_at:
                 self.token = await self.api.installation_token()
@@ -51,10 +63,11 @@ class RegisteredRunners:
             self.rows = await self.read()
             self.error = None
         except RequestFailed as exc:
-            if exc.status in (401, 403):
+            if exc.status in (401, 403, 404):
                 self.token = None
+            self.permission_denied = exc.status in (403, 404)
             self.error = (
-                "GitHub denied access to organization runners. Check the app’s Self-hosted runners read permission and installation approval."
+                "Set Organization permissions → Self-hosted runners to Read-only, save, then approve the update for the organization."
                 if exc.status in (403, 404)
                 else f"GitHub returned HTTP {exc.status} for organization runners."
             )
@@ -73,5 +86,8 @@ class RegisteredRunners:
                 key=lambda r: (r["os"], r["name"].casefold()),
             ),
             "runner_error": self.error,
+            "runner_permission_denied": self.permission_denied,
+            "org_app_settings_url": str(self.org_settings / "apps"),
+            "installation_settings_url": str(self.installation_url),
             "runner_inventory_read": self.rows is not None,
         }
