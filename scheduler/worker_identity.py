@@ -129,8 +129,12 @@ class WorkerIdentity:
         publish(path, cert + key)
         return path
 
+    def credentials(self, name):
+        return issue(name, (self.key, self.ca))
+
     def bundle(self, host, config):
-        key, cert = issue(host, (self.key, self.ca))
+        identity = "host" if host else "enroll"
+        key, cert = self.credentials(host or "enroll." + config["pool"])
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
             scripts = Path(__file__).resolve().parent.parent / "scripts"
@@ -148,8 +152,10 @@ class WorkerIdentity:
                 "ci-runner-cleanup.py",
             ):
                 archive.write(scripts / name, name)
-            archive.writestr("worker.json", json.dumps({"host": host, **config}))
+            archive.writestr(
+                "worker.json", json.dumps(dict(config, host=host) if host else config)
+            )
             archive.writestr("server-ca.pem", self.ca_pem)
-            archive.writestr("host.pem", cert)
-            archive.writestr("host-key.pem", key)
+            archive.writestr(f"{identity}.pem", cert)
+            archive.writestr(f"{identity}-key.pem", key)
         return buffer.getvalue()

@@ -27,14 +27,14 @@ file. Set a private password in the file before starting the service. Open
 
 ## Activate scheduler placement
 
-Choose **Download macOS Runner** or **Download Windows Runner**. Enter a unique
-machine name and the number of processes (default 2), then download the ZIP.
-Each process serves one job at a time. Extract it on the matching machine and
-run the launcher once as the CI account. The Mac uses `bash start.sh`. On
-Windows, double-click `start.cmd` in the extracted folder. Setup starts the
-scheduled tasks and waits for each slot to receive a fresh acknowledgement from
-the NAS. If startup fails, the window shows the task result and the latest error
-from the slot’s `agent.log`. Each ZIP contains its client credentials,
+Choose **Download macOS Runner** or **Download Windows Runner** to download the
+ZIP immediately. Extract it on the worker and launch it as the CI account. On
+macOS run `bash start.sh`. On Windows double-click `start.cmd`. The launcher
+asks for a unique machine name and the number of processes. Press Enter at the
+process prompt to use two. Each process serves one job at a time. Setup starts
+the scheduled tasks and waits for each slot to receive a fresh acknowledgement
+from the NAS. If startup fails, the window shows the task result and the latest
+error from the slot’s `agent.log`. Each ZIP contains its client credentials,
 installer, runner supervisor and deployment addresses. The launcher provisions
 the requested slots in per-account directories, starts them, and installs a
 macOS LaunchAgent or Windows scheduled task for each slot at login. Use the

@@ -24,6 +24,7 @@ class Inventory:
               available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
             CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS host_claims(host TEXT PRIMARY KEY, digest TEXT NOT NULL);
             CREATE TEMP TABLE configured_hosts(host TEXT PRIMARY KEY, slots INTEGER NOT NULL);
             CREATE TEMP VIEW current_slots AS
               SELECT s.* FROM slots s JOIN configured_hosts h ON h.host=s.host
@@ -42,7 +43,9 @@ class Inventory:
         for name, host in (hosts | registered).items():
             self.configure(name, host["pool"], host["slots"], persist=False)
 
-    def configure(self, name, pool, slots, *, persist=True):
+    def configure(
+        self, name, pool, slots, *, persist=True, claim=None, authenticated=False
+    ):
         if (
             not name
             or pool not in ("ospl-macos-arm64", "ospl-windows-x64")
@@ -51,6 +54,14 @@ class Inventory:
         ):
             raise ValueError("Invalid host inventory")
         old = self.hosts.get(name)
+        if claim and old and not authenticated:
+            owner = self.db.execute(
+                "SELECT digest FROM host_claims WHERE host=?", (name,)
+            ).fetchone()
+            if not owner or owner[0] != claim:
+                raise ValueError(
+                    "This machine name is already registered. Enter a unique name."
+                )
         if old and old["pool"] != pool:
             raise ValueError("This name is already used on another platform.")
         if (
@@ -65,6 +76,10 @@ class Inventory:
                 "Wait for the higher-numbered processes to finish their jobs before reducing the count."
             )
         with self.db:
+            if claim:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO host_claims VALUES(?,?)", (name, claim)
+                )
             if persist:
                 self.db.execute(
                     "INSERT OR REPLACE INTO enrolled_hosts VALUES(?,?,?)",

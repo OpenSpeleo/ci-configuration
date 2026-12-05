@@ -83,61 +83,17 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             server.load_cert_chain(recovered.identities.server("nas.example"))
             setup.inventory = Inventory(root / "scheduler.db", {})
             self.addCleanup(setup.inventory.db.close)
-            page = await ui.get("/setup/download/macos")
-            self.assertIn('name="processes" type="number" value="2"', await page.text())
-            response = await ui.post(
-                "/setup/download/macos", data={"name": "studio", "processes": "3"}
-            )
-            self.assertEqual(response.status, 200)
-            with zipfile.ZipFile(io.BytesIO(await response.read())) as bundle:
-                settings = json.loads(bundle.read("worker.json"))
-                self.assertEqual(
-                    (settings["slots"], settings["url"], settings["cache_url"]),
-                    (3, "https://nas.example:8443", "http://nas.example:5000/"),
-                )
-                for entry in (
-                    "start.sh",
-                    "install-scheduled-host.py",
-                    "setup-ci-runner.py",
-                    "ci-runner-cleanup.py",
-                    "ci-runner-packages.json",
-                    "run-scheduled-slot.py",
-                ):
-                    self.assertTrue(bundle.read(entry))
-                bundle.extractall(root / "worker")
-            for name, count in (
-                ("../escape", "2"),
-                ("studio", "0"),
-                ("NUL", "2"),
-                ("studio", "2"),
-            ):
-                denied = await ui.post(
-                    "/setup/download/windows", data={"name": name, "processes": count}
-                )
-                self.assertEqual(denied.status, 400)
-            win_response = await ui.post(
-                "/setup/download/windows", data={"name": "windows-2", "processes": "2"}
-            )
-            with zipfile.ZipFile(io.BytesIO(await win_response.read())) as bundle:
-                self.assertTrue(bundle.read("start.ps1"))
-                self.assertTrue(bundle.read("start.cmd"))
-                self.assertEqual(
-                    json.loads(bundle.read("worker.json"))["host"], "windows-2"
-                )
-            self.assertEqual(
-                setup.inventory.capacity, {"ospl-macos-arm64": 3, "ospl-windows-x64": 2}
-            )
-            repeated = await ui.post(
-                "/setup/download/macos", data={"name": "studio", "processes": "4"}
-            )
-            self.assertEqual(repeated.status, 200)
-            self.assertEqual(setup.inventory.capacity["ospl-macos-arm64"], 4)
-            reopened = Inventory(root / "scheduler.db", {})
-            self.addCleanup(reopened.db.close)
-            self.assertEqual(reopened.hosts, setup.inventory.hosts)
-            worker = root / "worker"
-            client = ssl.create_default_context(cafile=str(worker / "server-ca.pem"))
-            client.load_cert_chain(worker / "host.pem", worker / "host-key.pem")
+            for platform, launcher in (("macos", "start.sh"), ("windows", "start.cmd")):
+                response = await ui.get("/setup/download/" + platform)
+                self.assertEqual(response.content_type, "application/zip")
+                with zipfile.ZipFile(io.BytesIO(await response.read())) as bundle:
+                    settings = json.loads(bundle.read("worker.json"))
+                    self.assertEqual(set(settings), {"pool", "url", "cache_url"})
+                    self.assertEqual(settings["url"], "https://nas.example:8443")
+                    self.assertTrue(bundle.read(launcher))
+                    self.assertTrue(bundle.read("enroll.pem"))
+                    self.assertTrue(bundle.read("install-scheduled-host.py"))
+            self.assertEqual(setup.inventory.hosts, {})
 
     def test_upgrade_managed_inventory_preserves_registration(self):
         with tempfile.TemporaryDirectory() as temp:

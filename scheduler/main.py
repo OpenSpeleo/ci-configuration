@@ -2,9 +2,11 @@
 """Start the native runner controller, or probe its health/readiness."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import ssl
 import sys
@@ -24,13 +26,56 @@ from scaleset import RequestFailed, ScaleSet, listen
 logger = logging.getLogger(__name__)
 
 
-def agent_app(store):
-    async def sync(request):
+def agent_app(store, identities=None):
+    def peer_name(request):
         peer = request.transport.get_extra_info("peercert") or {}
         names = [v for k, v in peer.get("subjectAltName", ()) if k == "DNS"]
-        if len(names) != 1 or names[0] not in store.hosts:
+        return names[0] if len(names) == 1 else ""
+
+    async def enroll(request):
+        peer = peer_name(request)
+        try:
+            body = await request.json()
+            name, pool, slots, claim = (
+                body[k] for k in ("host", "pool", "slots", "claim")
+            )
+            if not re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name
+            ) or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", name):
+                raise ValueError
+            if (
+                pool not in ("ospl-windows-x64", "ospl-macos-arm64")
+                or type(slots) is not int
+                or not 1 <= slots <= 64
+                or not re.fullmatch(r"[0-9a-f]{64}", claim)
+            ):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            raise web.HTTPBadRequest(
+                text="Invalid machine name, pool, process count or enrollment claim."
+            ) from None
+        if peer != "enroll." + pool and not (peer == name and name in store.hosts):
             raise web.HTTPForbidden()
-        host = names[0]
+        try:
+            store.configure(
+                name,
+                pool,
+                slots,
+                claim=hashlib.sha256(claim.encode()).hexdigest(),
+                authenticated=peer == name,
+            )
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc)) from None
+        key, cert = identities.credentials(name)
+        return web.json_response(
+            {"cert": cert.decode(), "key": key.decode()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def sync(request):
+        host = peer_name(request)
+        if host.startswith("enroll.") or host not in store.hosts:
+            raise web.HTTPForbidden()
         try:
             report = await request.json()
             if (
@@ -63,6 +108,8 @@ def agent_app(store):
         )
 
     app = web.Application(client_max_size=4097)
+    if identities:
+        app.router.add_post("/v1/hosts/enroll", enroll)
     app.router.add_post("/v1/slots/sync", sync)
     return app
 
@@ -159,7 +206,13 @@ async def run():
         if setup:
             setup.inventory = store
         stack.callback(store.db.close)
-        await serve(stack, agent_app(store), "0.0.0.0", 9443, tls)
+        await serve(
+            stack,
+            agent_app(store, setup.identities if setup else None),
+            "0.0.0.0",
+            9443,
+            tls,
+        )
         async with asyncio.TaskGroup() as listeners:
             tasks = [
                 listeners.create_task(

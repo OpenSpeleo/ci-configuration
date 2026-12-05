@@ -1,5 +1,5 @@
 @echo off
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0start.ps1"
+python "%~dp0install-scheduled-host.py"
 if errorlevel 1 (
     echo.
     echo Setup did not finish. See the error above.

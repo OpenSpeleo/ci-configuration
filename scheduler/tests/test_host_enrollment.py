@@ -1,0 +1,88 @@
+"""Check enrollment and slot credentials against the worker TLS listener."""
+
+import io
+import ssl
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from aiohttp import ClientSession
+from aiohttp.test_utils import TestServer
+from inventory import Inventory
+from main import agent_app
+from worker_identity import WorkerIdentity
+
+
+class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_platform_kit_enrolls_and_protects_machine_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            identity = WorkerIdentity(root)
+            store = Inventory(root / "inventory.db", {})
+            self.addCleanup(store.db.close)
+            server = TestServer(agent_app(store, identity))
+            tls = ssl.create_default_context(
+                ssl.Purpose.CLIENT_AUTH, cadata=identity.ca_pem.decode()
+            )
+            tls.verify_mode = ssl.CERT_REQUIRED
+            tls.load_cert_chain(identity.server("127.0.0.1"))
+            await server.start_server(ssl=tls)
+            self.addAsyncCleanup(server.close)
+            pool = "ospl-macos-arm64"
+            with zipfile.ZipFile(
+                io.BytesIO(identity.bundle(None, {"pool": pool}))
+            ) as archive:
+                archive.extractall(root)
+            kit = ssl.create_default_context(cafile=root / "server-ca.pem")
+            kit.load_cert_chain(root / "enroll.pem", root / "enroll-key.pem")
+            enroll = server.make_url("/v1/hosts/enroll")
+            sync = server.make_url("/v1/slots/sync")
+            params = {"host": "studio", "pool": pool, "slots": 2, "claim": "a" * 64}
+            async with ClientSession() as http:
+                for override, status in (
+                    ({"host": "../escape"}, 400),
+                    ({"slots": 0}, 400),
+                    ({"pool": "ospl-windows-x64"}, 403),
+                ):
+                    response = await http.post(enroll, json=params | override, ssl=kit)
+                    self.assertEqual(response.status, status)
+                response = await http.post(enroll, json=params, ssl=kit)
+                self.assertEqual(response.status, 200)
+                creds = await response.json()
+                self.assertEqual(
+                    (
+                        await http.post(enroll, json=params | {"slots": 3}, ssl=kit)
+                    ).status,
+                    200,
+                )
+                self.assertEqual(
+                    (
+                        await http.post(
+                            enroll, json=params | {"claim": "b" * 64}, ssl=kit
+                        )
+                    ).status,
+                    409,
+                )
+                report = {"slot": 3, "available": True}
+                self.assertEqual(
+                    (await http.post(sync, json=report, ssl=kit)).status, 403
+                )
+                for key in ("cert", "key"):
+                    (root / key).write_text(creds[key])
+                named = ssl.create_default_context(cafile=root / "server-ca.pem")
+                named.load_cert_chain(root / "cert", root / "key")
+                self.assertEqual(
+                    (await http.post(sync, json=report, ssl=named)).status, 204
+                )
+                self.assertEqual(
+                    (
+                        await http.post(
+                            enroll, json=params | {"host": "other"}, ssl=named
+                        )
+                    ).status,
+                    403,
+                )
+                reopened = Inventory(root / "inventory.db", {})
+                self.addCleanup(reopened.db.close)
+                self.assertEqual(reopened.hosts, {"studio": {"pool": pool, "slots": 3}})

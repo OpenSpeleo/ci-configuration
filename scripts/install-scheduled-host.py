@@ -5,12 +5,81 @@ import json
 import os
 import platform
 import plistlib
+import re
+import secrets
 import shutil
+import ssl
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
+
+
+def prompt_machine():
+    while True:
+        name = input("Machine name: ").strip().lower()
+        if re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name
+        ) and not re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", name):
+            break
+        print("Enter a unique machine name using letters, numbers and hyphens.")
+    while True:
+        count = input("Number of processes [2]: ").strip() or "2"
+        if re.fullmatch(r"[0-9]{1,2}", count) and 1 <= int(count) <= 64:
+            return name, int(count)
+        print("Enter a number from 1 to 64.")
+
+
+def enroll(cfg, base):
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = base / "enrollment-claim"
+    try:
+        with path.open("x") as stream:
+            stream.write(secrets.token_hex(32))
+    except FileExistsError:
+        pass
+    tls = ssl.create_default_context(cafile=str(SOURCE / "server-ca.pem"))
+    tls.load_cert_chain(SOURCE / "enroll.pem", SOURCE / "enroll-key.pem")
+    body = {k: cfg[k] for k in ("host", "pool", "slots")}
+    body["claim"] = path.read_text()
+    request = urllib.request.Request(
+        cfg["url"] + "/v1/hosts/enroll",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, context=tls, timeout=30) as response:
+            credentials = json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            # An earlier personalized ZIP installed a host identity before claims existed.
+            for previous in sorted(
+                (base / "bundles").glob("*/host.pem"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            ):
+                if (previous.parent / "server-ca.pem").read_bytes() == (
+                    SOURCE / "server-ca.pem"
+                ).read_bytes():
+                    tls.load_cert_chain(previous, previous.parent / "host-key.pem")
+                    try:
+                        with urllib.request.urlopen(
+                            request, context=tls, timeout=30
+                        ) as response:
+                            credentials = json.load(response)
+                        break
+                    except urllib.error.URLError:
+                        continue
+            else:
+                raise SystemExit(exc.read().decode()) from None
+        else:
+            raise SystemExit(
+                f"Enrollment failed ({exc.code}): {exc.read().decode()}"
+            ) from None
+    return credentials["cert"].encode(), credentials["key"].encode()
 
 
 def install():
@@ -21,6 +90,9 @@ def install():
         raise SystemExit("Download the bundle for this machine's operating system.")
     if not windows:
         os.umask(0o077)
+    starter = "host" not in cfg
+    if starter:
+        cfg["host"], cfg["slots"] = prompt_machine()
     base = (
         (
             Path(os.environ["LOCALAPPDATA"])
@@ -33,13 +105,24 @@ def install():
     )
     # Give each set of credentials its own location so issuing a new bundle
     # cannot partially overwrite a certificate/key pair used by another process.
-    version = hashlib.sha256((SOURCE / "host.pem").read_bytes()).hexdigest()
+    cert, key = (
+        enroll(cfg, base)
+        if starter
+        else (
+            (SOURCE / "host.pem").read_bytes(),
+            (SOURCE / "host-key.pem").read_bytes(),
+        )
+    )
+    version = hashlib.sha256(cert).hexdigest()
     bundle = base / "bundles" / version
     bundle.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name, data in (("host.pem", cert), ("host-key.pem", key)):
+        dest = bundle / name
+        if not dest.exists():
+            dest.write_bytes(data)
+            dest.chmod(0o600)
     for name in (
         "server-ca.pem",
-        "host.pem",
-        "host-key.pem",
         "run-scheduled-slot.py",
         "setup-ci-runner.py",
         "ci-runner-packages.json",

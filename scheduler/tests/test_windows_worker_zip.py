@@ -22,7 +22,7 @@ from worker_identity import WorkerIdentity
 class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
     async def test_installer_connects_two_scheduled_tasks(self):
         host = "windows-test-" + uuid4().hex[:12]
-        config = {"pool": "ospl-windows-x64", "slots": 2}
+        config = {"pool": "ospl-windows-x64"}
         with tempfile.TemporaryDirectory(prefix="OpenSpeleo worker ") as temp:
             root = Path(temp).resolve()
             identities = WorkerIdentity(root / "identity")
@@ -31,13 +31,15 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
             )
             tls.verify_mode = ssl.CERT_REQUIRED
             tls.load_cert_chain(identities.server("127.0.0.1"))
-            store = Inventory(":memory:", {host: config})
+            store = Inventory(":memory:", {})
             self.addCleanup(store.db.close)
-            server = TestServer(agent_app(store), host="127.0.0.1", scheme="https")
+            server = TestServer(
+                agent_app(store, identities), host="127.0.0.1", scheme="https"
+            )
             await server.start_server(ssl=tls)
             self.addAsyncCleanup(server.close)
             bundle = identities.bundle(
-                host,
+                None,
                 {
                     **config,
                     "url": str(server.make_url("/")).rstrip("/"),
@@ -65,11 +67,13 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                         + os.pathsep
                         + os.environ["PATH"],
                     },
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                 )
-                output, _ = await asyncio.wait_for(process.communicate(), timeout=150)
+                output, _ = await asyncio.wait_for(
+                    process.communicate((host + "\r\n\r\n").encode()), timeout=150
+                )
                 self.assertEqual(process.returncode, 0, output.decode(errors="replace"))
                 self.assertIn(b"all 2 slots received a heartbeat", output)
                 self.assertEqual(
