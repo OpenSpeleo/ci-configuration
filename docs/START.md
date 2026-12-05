@@ -29,16 +29,20 @@ file. Set a private password in the file before starting the service. Open
 
 Choose **Download macOS Runner** or **Download Windows Runner** to download the
 ZIP immediately. Extract it on the worker and launch it as the CI account. On
-macOS run `bash start.sh`. On Windows double-click `start.cmd`. The launcher
-asks for a unique machine name and the number of processes. Press Enter at the
-process prompt to use two. Each process serves one job at a time. Setup starts
-the scheduled tasks and waits for each slot to receive a fresh acknowledgement
-from the NAS. If startup fails, the window shows the task result and the latest
-error from the slot’s `agent.log`. Each ZIP contains its client credentials,
-installer, runner supervisor and deployment addresses. The launcher provisions
-the requested slots in per-account directories, starts them, and installs a
-macOS LaunchAgent or Windows scheduled task for each slot at login. Use the
-provisioned Python and build tools already installed on the workers.
+macOS run `bash start.sh`. On Windows right-click `start.cmd` and select **Run
+as administrator** under the CI account. The launcher asks for a unique machine
+name and the number of processes. Press Enter at the process prompt to use two.
+Each process serves one job at a time. Setup starts the scheduled tasks and
+waits for each slot to receive a fresh acknowledgement from the NAS. If startup
+fails, the window shows the task result and the latest error from the slot’s
+`agent.log`. Each ZIP contains its client credentials, installer, runner
+supervisor and deployment addresses. The launcher provisions the requested slots
+in per-account directories, starts them, and installs a macOS LaunchAgent for
+each slot at login. Windows slots run in a background session at system startup,
+before sign-in. To upgrade existing Windows slots, run the new installer with
+the same machine name and process count, then restart Windows once the jobs
+finish. Use the provisioned Python and build tools already installed on the
+workers.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.

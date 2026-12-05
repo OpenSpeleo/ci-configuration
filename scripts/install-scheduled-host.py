@@ -88,7 +88,14 @@ def install():
     expected = "ospl-windows-x64" if windows else "ospl-macos-arm64"
     if cfg["pool"] != expected or platform.system() not in ("Darwin", "Windows"):
         raise SystemExit("Download the bundle for this machine's operating system.")
-    if not windows:
+    if windows:
+        import ctypes
+
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            raise SystemExit(
+                "Right-click start.cmd and select Run as administrator to register workers at Windows startup."
+            )
+    else:
         os.umask(0o077)
     starter = "host" not in cfg
     if starter:

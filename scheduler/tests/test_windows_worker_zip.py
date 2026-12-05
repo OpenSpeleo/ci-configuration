@@ -80,6 +80,26 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     store.snapshot()["machines"],
                     [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
                 )
+                for n in (1, 2):
+                    label = f"org.openspeleo.scheduler.{host}.{n}"
+                    probe = await asyncio.to_thread(
+                        subprocess.run,
+                        [
+                            "powershell.exe",
+                            "-NoProfile",
+                            "-Command",
+                            (
+                                f"$t = Get-ScheduledTask -TaskName '{label}'; "
+                                "if ($t.Triggers.CimClass.CimClassName -ne 'MSFT_TaskBootTrigger') { exit 1 }; "
+                                "if ($t.Principal.LogonType -ne 'S4U') { exit 2 }; "
+                                f"$p = @(Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq 'python.exe' -and $_.CommandLine -like '*{host}*' -and $_.CommandLine -like '*--slot {n} *' }}); "
+                                "if ($p.Count -ne 1 -or $p[0].SessionId -ne 0) { exit 3 }"
+                            ),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(probe.returncode, 0, probe.stderr)
             finally:
                 for n in (1, 2):
                     task = f"org.openspeleo.scheduler.{host}.{n}"
