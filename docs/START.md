@@ -84,6 +84,6 @@ and can include jobs whose detail events were missed. Host slots show startup,
 idle, finishing and heartbeat loss independently. Completion history retains
 seven days, displaying the latest 25 attempts.
 
-For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private keys live in the scheduler state
-volume. Preserve that volume when upgrading so existing workers keep trusting
-the CA.
+For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
+keys live in the scheduler state volume. Preserve that volume when upgrading so
+existing workers keep trusting the CA.
