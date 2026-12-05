@@ -7,9 +7,9 @@ case "$#:${1-}" in
         if [ ! -f "$dir/update-worker.py" ]; then
             tmp=$(mktemp "$dir/.worker-update.XXXXXX")
             trap 'rm -f "$tmp"' EXIT
-            curl -fsSL https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/03cb0a63a9758dacd0cf19eefc441290d27a69fe/scripts/update-worker.py -o "$tmp"
+            curl -fsSL https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/f6d141a969a5e2a2102a644aa01563f9d6aad2c9/scripts/update-worker.py -o "$tmp"
             digest=$(shasum -a 256 < "$tmp")
-            [ "${digest%% *}" = 24924e3722c7b5d4ba0bc73892ac765842b3d78e476f691c60a26731027be00a ] || { echo "Updater checksum mismatch" >&2; exit 1; }
+            [ "${digest%% *}" = b922651c17e7a774de05ff68d7f6329b13105d7c91cd704895cf1ca99dbf27fc ] || { echo "Updater checksum mismatch" >&2; exit 1; }
             mv "$tmp" "$dir/update-worker.py"
         fi
         export OSPL_UPDATE_LAUNCHER="$dir/start.sh"

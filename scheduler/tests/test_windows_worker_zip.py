@@ -159,7 +159,7 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     legacy.returncode, 0, legacy_out.decode(errors="replace")
                 )
                 updater = root / "extracted ZIP/update-worker.py"
-                # Use the copy in the worker ZIP to exercise the replacement protocol.
+                updater.unlink()  # Exercise the standalone launcher bootstrap.
                 for expected in (f"Updated {host}",):
                     upgrade = await asyncio.create_subprocess_exec(
                         "cmd.exe",
