@@ -2,6 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from inventory import Inventory
 
@@ -53,6 +54,34 @@ class InventoryTests(unittest.TestCase):
         for (host, slot), lease in occupied.items():
             self.assertIsNone(self.poll(host, slot, active=lease))
         self.assertIsNotNone(self.poll("m2", 2, finished=occupied["m2", 2]))
+
+    def test_connected_machines_count_live_slots_and_started_jobs(self):
+        _, lease = self.poll("m1")
+        self.poll("m1", active=lease)
+        idle = {"name": "m1", "workers": 2, "capacity": 2, "jobs": 0}
+        self.assertEqual(self.store.snapshot()["machines"][0], idle)
+        event = {
+            "messageType": "JobStarted",
+            "runnerRequestId": 41,
+            "runnerName": lease,
+        }
+        self.store.record(POOL, [event], None)
+        self.assertEqual(
+            self.store.snapshot()["machines"],
+            [{**idle, "jobs": 1}, {**idle, "name": "m2"}],
+        )
+        self.now += 25
+        self.poll("m1", active=lease)
+        with patch("inventory.time.time", return_value=self.now + 6):
+            self.assertEqual(
+                self.store.snapshot()["machines"], [{**idle, "workers": 1, "jobs": 1}]
+            )
+            self.store.record(POOL, [{**event, "messageType": "JobCompleted"}], None)
+            self.assertEqual(
+                self.store.snapshot()["machines"], [{**idle, "workers": 1}]
+            )
+        with patch("inventory.time.time", return_value=self.now + 31):
+            self.assertEqual(self.store.snapshot()["machines"], [])
 
     def test_restart_keeps_reservations_and_history(self):
         _, lease = self.poll("m1")

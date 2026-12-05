@@ -3,18 +3,17 @@
 <section class="setup"><h2>Waiting for configuration</h2>{% if install_url %}<p><a href="{{ install_url }}">Install the GitHub App</a> for OpenSpeleo. This page updates when GitHub confirms the installation.</p>
 {% elif managed %}<form action="/setup/github" method="post"><details><summary>Worker connection address</summary><label>NAS hostname or IP <input name="worker_host" placeholder="Use dashboard hostname"></label></details><button type="submit">Connect GitHub</button></form>{% endif %}</section>
 {% else %}
-<section><h2>Runner pools</h2><div class="pools">{% for pool in pools %}<article><div class="pool-title"><h3>{{ pool.name }}</h3>{% if pool.live %}<span class="status on">Connected</span>{% else %}<span class="status">Connecting</span>{% endif %}</div><dl><div><dt>Queued</dt><dd>{% if pool.live %}{{ pool.queued }}{% else %}—{% endif %}</dd></div><div><dt>Running</dt><dd>{% if pool.live %}{{ pool.running }}{% else %}—{% endif %}</dd></div><div><dt>Available requests</dt><dd>{% if pool.live %}{{ pool.available }}{% else %}—{% endif %}</dd></div></dl></article>{% endfor %}</div><p class="note">Queue and job activity cover the scheduler’s scale sets. The runner inventory below comes from GitHub.</p></section>
+<section><h2>Connected machines</h2>
+{% if machines %}<div class="scroll"><table><thead><tr><th>Machine</th><th>Running jobs</th><th>Workers online / configured</th></tr></thead>
+<tbody>{% for machine in machines %}<tr><td>{{ machine.name }}</td><td>{{ machine.jobs }}</td><td>{{ machine.workers }} / {{ machine.capacity }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="empty">Waiting for a worker heartbeat. Start the slot agents on a machine to see it here.</p>{% endif %}</section>
+<section><h2>Runner pools</h2><div class="pools">{% for pool in pools %}<article><div class="pool-title"><h3>{{ pool.name }}</h3>{% if pool.live %}<span class="status on">Connected</span>{% else %}<span class="status">Connecting</span>{% endif %}</div><dl><div><dt>Queued</dt><dd>{% if pool.live %}{{ pool.queued }}{% else %}—{% endif %}</dd></div><div><dt>Running</dt><dd>{% if pool.live %}{{ pool.running }}{% else %}—{% endif %}</dd></div><div><dt>Available requests</dt><dd>{% if pool.live %}{{ pool.available }}{% else %}—{% endif %}</dd></div></dl></article>{% endfor %}</div><p class="note">Queue and job activity cover the scheduler’s scale sets.</p></section>
 {% endif %}
 <div class="split"><section><h2>Queue</h2>{% if queue %}{{ joblist(queue) }}{% else %}<p class="empty">No queued jobs observed.</p>{% endif %}</section><section><h2>Currently running</h2>{% if active %}{{ joblist(active) }}{% else %}<p class="empty">No running jobs observed.</p>{% endif %}</section></div>
-{% if configured %}<section><h2>Organization self-hosted runners</h2>{% if runner_error %}<p role="status">{{ runner_error }}{% if registered_runners %} Showing the last successful refresh.{% endif %}</p>
-{% if runner_permission_denied %}<div class="permission-actions">
-<a class="permission-button" href="{{ app_permissions_url or org_app_settings_url }}" target="_blank" rel="noopener noreferrer">Adjust GitHub permissions</a>
-<a href="{{ installation_settings_url }}" target="_blank" rel="noopener noreferrer">Review installation permissions</a>
-</div>{% endif %}{% endif %}
-{% if registered_runners %}<div class="scroll"><table><thead><tr><th>Runner</th><th>OS</th><th>Status</th><th>Labels</th></tr></thead><tbody>{% for runner in registered_runners %}<tr><td>{{ runner.name }}</td><td>{{ runner.os }}</td><td>{{ runner.status }}</td><td>{{ runner.labels|join(', ') }}</td></tr>{% endfor %}</tbody></table></div>
-{% elif not runner_error %}<p class="empty">{% if runner_inventory_read %}GitHub reports no runners labeled self-hosted.{% else %}Reading runners from GitHub…{% endif %}</p>{% endif %}</section>{% endif %}
 <section><h2>Recent completions</h2>{% if recent %}{{ joblist(recent) }}{% else %}<p class="empty">No completed jobs recorded.</p>{% endif %}</section>
 
 {% if configured and managed %}<section><details><summary>Worker setup for load balancing</summary>
 {% for host in host_names %}<form action="/setup/workers/{{ host }}" method="post"><button type="submit">Download {{ host }} setup ZIP</button></form>{% endfor %}
+{% if app_permissions_url %}<div class="permission-actions"><a class="permission-button" href="{{ app_permissions_url }}" target="_blank" rel="noopener noreferrer">Adjust GitHub permissions</a>
+<a href="{{ installation_settings_url }}" target="_blank" rel="noopener noreferrer">Review installation permissions</a></div>{% endif %}
 </details></section>{% endif %}

@@ -117,7 +117,6 @@ class GitHubSetup:
             "default_permissions": {
                 "administration": "write",
                 "metadata": "read",
-                "organization_self_hosted_runners": "read",
             },
         }
         return request.app[RENDER](

@@ -6,6 +6,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from uuid import uuid4
 
+HEARTBEAT_SECONDS = 30
+
 PHASES = ("JobAvailable", "JobAssigned", "JobStarted", "JobCompleted")
 
 
@@ -59,7 +61,8 @@ class Inventory:
 
     def ready(self):
         recent = self.db.execute(
-            "SELECT DISTINCT pool FROM current_slots WHERE seen>=?", (time.time() - 30,)
+            "SELECT DISTINCT pool FROM current_slots WHERE seen>=?",
+            (time.time() - HEARTBEAT_SECONDS,),
         )
         return set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
 
@@ -97,7 +100,7 @@ class Inventory:
                 """SELECT host, min(CASE WHEN available AND seen>=? AND lease='' THEN slot END) AS first_free FROM current_slots WHERE pool=? GROUP BY host
                 HAVING sum(available AND seen>=? AND lease='')>0
                 ORDER BY first_free,1.0*sum(lease<>'')/count(*),max(issued),host LIMIT 1""",
-                (now - 30, pool, now - 30),
+                (now - HEARTBEAT_SECONDS, pool, now - HEARTBEAT_SECONDS),
             ).fetchone()
             if tuple(chosen) != (name, slot):
                 return None
@@ -182,7 +185,7 @@ class Inventory:
             slot = dict(row)
             if not slot["seen"]:
                 state = "Awaiting host"
-            elif time.time() - slot["seen"] > 30:
+            elif time.time() - slot["seen"] > HEARTBEAT_SECONDS:
                 state = "Offline"
             elif slot["finishing"]:
                 state = "Finishing"
@@ -196,7 +199,21 @@ class Inventory:
             slots.append(slot)
             if slot["lease"]:
                 leases[slot["lease"]] = slot
-        view = {"configured": True, "pools": pools, "slots": slots}
+        machines = self.db.execute(
+            """SELECT s.host AS name, count(*) AS workers, h.slots AS capacity,
+                      sum(EXISTS(SELECT 1 FROM jobs j WHERE j.pool=s.pool
+                                 AND j.runner=s.lease AND j.phase=2 AND s.lease<>'')) AS jobs
+               FROM current_slots s JOIN configured_hosts h ON s.host=h.host
+               WHERE s.seen>0 AND s.seen>=?
+               GROUP BY s.host,h.slots ORDER BY s.host""",
+            (time.time() - HEARTBEAT_SECONDS,),
+        )
+        view = {
+            "configured": True,
+            "pools": pools,
+            "slots": slots,
+            "machines": [dict(machine) for machine in machines],
+        }
         for section, phases, limit in (
             ("queue", (0, 1), 100),
             ("active", (2, 2), 100),

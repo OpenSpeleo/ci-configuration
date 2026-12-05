@@ -25,13 +25,6 @@ file. Set a private password in the file before starting the service. Open
    signed in with an account allowed to register and install apps for
    OpenSpeleo.
 
-The dashboard reads OpenSpeleo organization runner registrations every 30
-seconds and shows runners with the `self-hosted` label. Register or remove them
-in GitHub as usual. For an existing GitHub App, set **Organization permissions →
-Self-hosted runners → Read-only**, then approve the permission change in the
-organization installation settings. Monitoring requires only the GitHub
-connection.
-
 ## Activate scheduler placement
 
 Download the host ZIP under **Worker setup for load balancing**. Extract it on
@@ -87,9 +80,10 @@ connected scale set it shows GitHub's running count, assigned jobs waiting for a
 runner, and available requests. Job lists show observed requests, names, host
 assignment when known, workflow run links and recent completion results. Totals
 come from GitHub's scale-set statistics and can include jobs whose detail events
-were missed. The runner table shows the name, OS, labels and online, busy or
-offline status reported by GitHub. Completion history retains seven days,
-displaying the latest 25 attempts.
+were missed. Connected machines shows one row per host with a worker heartbeat
+in the last 30 seconds. Each row counts running jobs matched to those workers
+and shows online workers against configured slots. Completion history retains
+seven days, displaying the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so
