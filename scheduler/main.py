@@ -112,6 +112,7 @@ async def run():
                 else {"configured": False}
             ),
             setup=setup,
+            session_path="/var/lib/ospl/dashboard-sessions.db",
         )
         await serve(stack, ui, "0.0.0.0", 8080)
         health = web.Application()

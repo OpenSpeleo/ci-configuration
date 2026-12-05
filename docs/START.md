@@ -87,14 +87,16 @@ controls as subsequent operational work.
 ## Live dashboard
 
 Open `http://<NAS-IP>:8090` in your browser and sign in with
-`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`. The read-only dashboard refreshes
-every three seconds. For each connected scale set it shows GitHub's running
-count, assigned jobs waiting for a runner, and available requests. Job lists
-show observed requests, names, host assignment when known, workflow run links
-and recent completion results. Totals come from GitHub's scale-set statistics
-and can include jobs whose detail events were missed. The runner table shows the
-name, OS, labels and online, busy or offline status reported by GitHub.
-Completion history retains seven days, displaying the latest 25 attempts.
+`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`. Browser sign-in lasts 30 days and
+survives container updates through the state volume. Signing out revokes that
+browser session. The read-only dashboard refreshes every three seconds. For each
+connected scale set it shows GitHub's running count, assigned jobs waiting for a
+runner, and available requests. Job lists show observed requests, names, host
+assignment when known, workflow run links and recent completion results. Totals
+come from GitHub's scale-set statistics and can include jobs whose detail events
+were missed. The runner table shows the name, OS, labels and online, busy or
+offline status reported by GitHub. Completion history retains seven days,
+displaying the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so

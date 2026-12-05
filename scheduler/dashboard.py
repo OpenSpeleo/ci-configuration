@@ -1,22 +1,20 @@
 """Login, browser sessions and read-only views for runner activity."""
 
-import secrets
-import time
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
+from dashboard_sessions import SESSION_SECONDS, DashboardSessions
 from github_setup import RENDER
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ASSETS = Path(__file__).with_name("web")
 COOKIE = "ospl_dashboard_session"
-SESSION_SECONDS = 8 * 60 * 60
 
 
-def application(username, password, snapshot, setup=None):
+def application(username, password, snapshot, setup=None, *, session_path=":memory:"):
     if not username or not password or ":" in username:
         raise ValueError(
             "Set DASHBOARD_USERNAME (without a colon) and DASHBOARD_PASSWORD"
@@ -26,14 +24,10 @@ def application(username, password, snapshot, setup=None):
     templates = Environment(
         loader=FileSystemLoader(ASSETS), autoescape=select_autoescape(["html"])
     )
-    sessions = {}
+    sessions = DashboardSessions(session_path, expected_user + expected_password)
 
     def signed_in(request):
-        token = request.cookies.get(COOKIE)
-        if sessions.get(token, 0) > time.monotonic():
-            return True
-        sessions.pop(token, None)
-        return False
+        return sessions.valid(request.cookies.get(COOKIE))
 
     def render(name, context, status=200):
         return web.Response(
@@ -82,14 +76,7 @@ def application(username, password, snapshot, setup=None):
         )
         if not (valid_user and valid_password):
             return render("login.html", {"error": True, "username": user}, status=401)
-        now = time.monotonic()
-        for expired in [key for key, expiry in sessions.items() if expiry <= now]:
-            del sessions[expired]
-        sessions.pop(request.cookies.get(COOKIE), None)
-        if len(sessions) >= 256:
-            del sessions[next(iter(sessions))]
-        token = secrets.token_urlsafe(32)
-        sessions[token] = now + SESSION_SECONDS
+        token = sessions.issue(request.cookies.get(COOKIE))
         response = web.Response(status=303, headers={"Location": "/"})
         response.set_cookie(
             COOKIE,
@@ -103,7 +90,7 @@ def application(username, password, snapshot, setup=None):
         return response
 
     async def logout(request):
-        sessions.pop(request.cookies.get(COOKIE), None)
+        sessions.revoke(request.cookies.get(COOKIE))
         response = web.Response(status=303, headers={"Location": "/login"})
         response.del_cookie(COOKIE)
         return response
@@ -118,6 +105,11 @@ def application(username, password, snapshot, setup=None):
         return web.FileResponse(ASSETS / request.path[1:])
 
     app = web.Application(middlewares=[authenticate], client_max_size=8192)
+
+    async def close_sessions(app):
+        sessions.db.close()
+
+    app.on_cleanup.append(close_sessions)
     if setup:
         app[RENDER] = render
         setup.register_routes(app)
