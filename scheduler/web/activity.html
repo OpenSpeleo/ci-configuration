@@ -14,6 +14,7 @@
 
 {% if configured and managed %}<section><h2>Worker setup</h2><div class="permission-actions"><a class="permission-button" href="/setup/download/macos">Download macOS Runner</a><a class="permission-button" href="/setup/download/windows">Download Windows Runner</a></div>
 
+{% for host in offline_hosts %}<form action="/setup/workers/{{ host }}/forget" method="post"><button type="submit">Remove offline registration: {{ host }}</button></form>{% endfor %}
 {% if app_permissions_url %}<div class="permission-actions"><a class="permission-button" href="{{ app_permissions_url }}" target="_blank" rel="noopener noreferrer">Adjust GitHub permissions</a>
 <a href="{{ installation_settings_url }}" target="_blank" rel="noopener noreferrer">Review installation permissions</a></div>{% endif %}
 </section>{% endif %}

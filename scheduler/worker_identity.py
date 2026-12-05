@@ -132,9 +132,11 @@ class WorkerIdentity:
     def credentials(self, name):
         return issue(name, (self.key, self.ca))
 
-    def bundle(self, host, config):
+    def bundle(self, host, config, *, certificate_name=None):
         identity = "host" if host else "enroll"
-        key, cert = self.credentials(host or "enroll." + config["pool"])
+        key, cert = self.credentials(
+            certificate_name or host or "enroll." + config["pool"]
+        )
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
             scripts = Path(__file__).resolve().parent.parent / "scripts"

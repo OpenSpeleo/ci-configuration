@@ -42,6 +42,11 @@ each slot at login. Windows slots run in a background session at system startup,
 before sign-in. Use the provisioned Python and build tools already installed on
 the workers.
 
+After removing a worker locally, wait for its heartbeat to expire (30 seconds).
+In **Worker setup**, click **Remove offline registration** for the old machine
+name. This clears its saved name, hardware binding, and ownership claim on the
+NAS. Run the platform installer again to enroll it using the same name.
+
 ### Update an installed worker
 
 Pull the scheduler image on the NAS with `docker compose up -d --pull always`.

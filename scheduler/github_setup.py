@@ -55,6 +55,7 @@ class GitHubSetup:
     def status(self):
         return {
             "managed": True,
+            "offline_hosts": self.inventory.offline_hosts() if self.inventory else [],
             "host_names": sorted(self.hosts),
             "app_permissions_url": str(
                 URL("https://github.com")
@@ -76,6 +77,7 @@ class GitHubSetup:
         ui.router.add_get("/setup/github/callback", self.complete)
         ui.router.add_get("/setup/github/installed", self.installed)
         ui.router.add_post("/setup/workers/{host}", self.download)
+        ui.router.add_post("/setup/workers/{host}/forget", self.forget)
         ui.router.add_get(
             "/setup/download/{platform:macos|windows}", self.platform_download
         )
@@ -214,6 +216,16 @@ class GitHubSetup:
         pool = "ospl-windows-x64" if platform == "windows" else "ospl-macos-arm64"
         return self.worker_zip(None, {"pool": pool})
 
+    async def forget(self, request):
+        host = request.match_info["host"]
+        if self.inventory is None or host not in self.inventory.hosts:
+            raise web.HTTPNotFound()
+        try:
+            self.inventory.forget(host)
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc)) from None
+        raise web.HTTPSeeOther(location="/")
+
     async def download(self, request):
         host = request.match_info["host"]
         hosts = self.inventory.hosts if self.inventory else self.hosts
@@ -249,6 +261,9 @@ class GitHubSetup:
                         )
                     ),
                 },
+                certificate_name=self.inventory.certificate_name(host)
+                if host and self.inventory
+                else None,
             ),
             content_type="application/zip",
             headers={

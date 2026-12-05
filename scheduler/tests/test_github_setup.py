@@ -94,6 +94,18 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(bundle.read("enroll.pem"))
                     self.assertTrue(bundle.read("install-scheduled-host.py"))
             self.assertEqual(setup.inventory.hosts, {})
+            setup.inventory.configure("retired", "ospl-windows-x64", 2)
+            response = await ui.post(
+                "/setup/workers/retired/forget", allow_redirects=False
+            )
+            self.assertEqual(response.status, 303)
+            self.assertNotIn("retired", setup.inventory.hosts)
+            restarted = Inventory(
+                root / "scheduler.db",
+                {"retired": {"pool": "ospl-windows-x64", "slots": 2}},
+            )
+            self.addCleanup(restarted.db.close)
+            self.assertNotIn("retired", restarted.hosts)
 
     def test_upgrade_managed_inventory_preserves_registration(self):
         with tempfile.TemporaryDirectory() as temp:

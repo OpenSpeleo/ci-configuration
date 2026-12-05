@@ -25,6 +25,7 @@ class Inventory:
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
             CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS machines(id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS host_epochs(host TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS retired_hosts(host TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS host_claims(host TEXT PRIMARY KEY, digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS host_updates(host TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -74,7 +75,7 @@ class Inventory:
             ).fetchone()
             if not owner or owner[0] != claim:
                 raise ValueError(
-                    "This machine name is already registered. Enter a unique name."
+                    "This machine name is already registered on the scheduler. After uninstalling the old worker, remove its offline registration in the dashboard under Worker setup, then retry with the same name."
                 )
         if old and old["pool"] != pool:
             raise ValueError("This name is already used on another platform.")
@@ -126,6 +127,61 @@ class Inventory:
             raise ValueError(f"Machine registration already exists as {row[0]}.")
         self.db.execute("INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host))
 
+    def certificate_name(self, host):
+        row = self.db.execute(
+            "SELECT identity FROM host_epochs WHERE host=?", (host,)
+        ).fetchone()
+        return row[0] if row else host
+
+    def authenticated_host(self, identity):
+        if identity in self.hosts:
+            return identity if self.certificate_name(identity) == identity else ""
+        row = self.db.execute(
+            "SELECT host FROM host_epochs WHERE identity=?", (identity,)
+        ).fetchone()
+        return row[0] if row and row[0] in self.hosts else ""
+
+    def offline_hosts(self):
+        return [
+            row[0]
+            for row in self.db.execute(
+                """SELECT host FROM configured_hosts h WHERE NOT EXISTS
+            (SELECT 1 FROM slots s WHERE s.host=h.host AND (s.seen>=? OR s.lease<>''))
+            AND NOT EXISTS (SELECT 1 FROM host_updates u WHERE u.host=h.host AND u.expires>?)
+            ORDER BY host""",
+                (time.time() - HEARTBEAT_SECONDS, time.time()),
+            )
+        ]
+
+    def forget(self, host):
+        if host not in self.offline_hosts():
+            raise ValueError(
+                "Stop the worker and wait for its last heartbeat and job to clear."
+            )
+        with self.db:
+            self._remove_registration(host)
+        old = self.hosts.pop(host)
+        self.capacity[old["pool"]] -= old["slots"]
+        if not self.capacity[old["pool"]]:
+            del self.capacity[old["pool"]]
+
+    def _remove_registration(self, host):
+        for table in (
+            "slots",
+            "configured_hosts",
+            "enrolled_hosts",
+            "host_claims",
+            "host_updates",
+            "machines",
+        ):
+            self.db.execute(f"DELETE FROM {table} WHERE host=?", (host,))
+        self.db.execute("INSERT OR IGNORE INTO retired_hosts VALUES(?)", (host,))
+        # Credentials from the removed installation cannot authenticate as its successor.
+        self.db.execute(
+            "INSERT OR REPLACE INTO host_epochs VALUES(?,?)",
+            (host, f"{uuid4().hex}.worker"),
+        )
+
     def replace_machine(self, host, names, machine, owner, now):
         if host not in names or any(
             name not in self.hosts
@@ -153,17 +209,7 @@ class Inventory:
                     "SELECT 1 FROM machines WHERE host=?", (name,)
                 ).fetchone():
                     raise ValueError("Another physical machine owns that registration")
-                for table in (
-                    "slots",
-                    "configured_hosts",
-                    "enrolled_hosts",
-                    "host_claims",
-                    "host_updates",
-                ):
-                    self.db.execute(f"DELETE FROM {table} WHERE host=?", (name,))
-                self.db.execute(
-                    "INSERT OR IGNORE INTO retired_hosts VALUES(?)", (name,)
-                )
+                self._remove_registration(name)
         for name in aliases:
             retired = self.hosts.pop(name)
             self.capacity[retired["pool"]] -= retired["slots"]

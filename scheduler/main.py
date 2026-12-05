@@ -30,7 +30,12 @@ def agent_app(store, identities=None, worker_zip=None):
     def peer_name(request):
         peer = request.transport.get_extra_info("peercert") or {}
         names = [v for k, v in peer.get("subjectAltName", ()) if k == "DNS"]
-        return names[0] if len(names) == 1 else ""
+        if len(names) != 1:
+            return ""
+        identity = names[0]
+        if identity.startswith("enroll."):
+            return identity
+        return store.authenticated_host(identity)
 
     async def enroll(request):
         peer = peer_name(request)
@@ -68,7 +73,7 @@ def agent_app(store, identities=None, worker_zip=None):
             )
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc)) from None
-        key, cert = identities.credentials(name)
+        key, cert = identities.credentials(store.certificate_name(name))
         return web.json_response(
             {"cert": cert.decode(), "key": key.decode()},
             headers={"Cache-Control": "no-store"},
@@ -78,7 +83,6 @@ def agent_app(store, identities=None, worker_zip=None):
         host = peer_name(request)
         if (
             request.method == "DELETE"
-            and host
             and not host.startswith("enroll.")
             and host not in store.hosts
         ):

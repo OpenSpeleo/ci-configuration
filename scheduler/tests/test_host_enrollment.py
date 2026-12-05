@@ -144,3 +144,29 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
                 reopened = Inventory(root / "inventory.db", {})
                 self.addCleanup(reopened.db.close)
                 self.assertEqual(reopened.hosts, {"studio": {"pool": pool, "slots": 3}})
+
+                await http.post(sync, json={"slot": 1}, ssl=named)
+                # A clean reinstall generates a new claim and must exclude the old host certificate.
+                with self.assertRaises(ValueError):
+                    store.forget("studio")
+                store.db.execute(
+                    "UPDATE slots SET lease='', seen=0 WHERE host='studio'"
+                )
+                store.forget("studio")
+                rebuilt = await http.post(
+                    enroll, json=params | {"claim": "b" * 64}, ssl=kit
+                )
+                self.assertEqual(rebuilt.status, 200)
+                self.assertEqual(
+                    (await http.post(sync, json={"slot": 1}, ssl=named)).status, 403
+                )
+                fresh_creds = await rebuilt.json()
+                for field in ("cert", "key"):
+                    (root / field).write_text(fresh_creds[field])
+                fresh = ssl.create_default_context(cafile=root / "server-ca.pem")
+                fresh.load_cert_chain(root / "cert", root / "key")
+                self.assertEqual(
+                    (await http.post(sync, json={"slot": 1}, ssl=fresh)).status, 204
+                )
+                with self.assertRaises(ValueError):
+                    store.forget("studio")
