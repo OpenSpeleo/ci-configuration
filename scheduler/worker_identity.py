@@ -147,6 +147,7 @@ class WorkerIdentity:
                 launcher,
                 "install-scheduled-host.py",
                 "update-worker.py",
+                "worker-machine.py",
                 "run-scheduled-slot.py",
                 "setup-ci-runner.py",
                 "ci-runner-packages.json",

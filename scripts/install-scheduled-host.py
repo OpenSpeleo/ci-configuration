@@ -6,6 +6,7 @@ import os
 import platform
 import plistlib
 import re
+import runpy
 import secrets
 import shutil
 import ssl
@@ -42,9 +43,11 @@ def enroll(cfg, base):
     except FileExistsError:
         pass
     tls = ssl.create_default_context(cafile=str(SOURCE / "server-ca.pem"))
-    tls.load_cert_chain(SOURCE / "enroll.pem", SOURCE / "enroll-key.pem")
+    role = "enroll" if (SOURCE / "enroll.pem").exists() else "host"
+    tls.load_cert_chain(SOURCE / f"{role}.pem", SOURCE / f"{role}-key.pem")
     body = {k: cfg[k] for k in ("host", "pool", "slots")}
     body["claim"] = path.read_text()
+    body["machine"] = runpy.run_path(str(SOURCE / "worker-machine.py"))["machine_id"]()
     request = urllib.request.Request(
         cfg["url"] + "/v1/hosts/enroll",
         data=json.dumps(body).encode(),
@@ -110,11 +113,25 @@ def install():
         / "scheduler"
         / cfg["host"]
     )
+    if (
+        not cfg.get("replacement")
+        and not cfg.get("upgrade_client")
+        and base.parent.exists()
+    ):
+        for other in base.parent.iterdir():
+            if other.is_dir() and (other / "bundles").is_dir():
+                raise SystemExit(
+                    f"This machine is already installed as {other.name}. Run the launcher with update."
+                )
+    if cfg.get("upgrade_client"):
+        raise SystemExit(
+            "The updater itself has been upgraded. Run the same update command again to replace the machine registration."
+        )
     # Give each set of credentials its own location so issuing a new bundle
     # cannot partially overwrite a certificate/key pair used by another process.
     cert, key = (
         enroll(cfg, base)
-        if starter
+        if not cfg.get("replacement")
         else (
             (SOURCE / "host.pem").read_bytes(),
             (SOURCE / "host-key.pem").read_bytes(),

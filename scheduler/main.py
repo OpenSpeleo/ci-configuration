@@ -47,6 +47,7 @@ def agent_app(store, identities=None, worker_zip=None):
                 pool not in ("ospl-windows-x64", "ospl-macos-arm64")
                 or type(slots) is not int
                 or not 1 <= slots <= 64
+                or not re.fullmatch(r"[0-9a-f]{64}", body.get("machine", ""))
                 or not re.fullmatch(r"[0-9a-f]{64}", claim)
             ):
                 raise ValueError
@@ -63,6 +64,7 @@ def agent_app(store, identities=None, worker_zip=None):
                 slots,
                 claim=hashlib.sha256(claim.encode()).hexdigest(),
                 authenticated=peer == name,
+                machine=body["machine"],
             )
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc)) from None
@@ -74,11 +76,32 @@ def agent_app(store, identities=None, worker_zip=None):
 
     async def update(request):
         host = peer_name(request)
+        if (
+            request.method == "DELETE"
+            and host
+            and not host.startswith("enroll.")
+            and host not in store.hosts
+        ):
+            return web.Response(status=204)
         if host.startswith("enroll.") or host not in store.hosts:
             raise web.HTTPForbidden()
         owner = request.headers.get("X-Update-ID", "")
         if not re.fullmatch("[0-9a-f]{32}", owner):
             raise web.HTTPBadRequest(text="Invalid update ID")
+        if request.method == "PATCH":
+            try:
+                info = await request.json()
+                names, machine = info["hosts"], info["machine"]
+                if (
+                    not isinstance(names, list)
+                    or not all(isinstance(n, str) for n in names)
+                    or not re.fullmatch("[a-f0-9]{64}", machine)
+                ):
+                    raise ValueError("Invalid machine replacement")
+                store.replace_machine(host, names, machine, owner, int(time.time()))
+            except (TypeError, KeyError, ValueError) as exc:
+                raise web.HTTPConflict(text=str(exc)) from None
+            return web.Response(status=204)
         if request.method == "DELETE":
             store.end_update(host, owner)
             return web.Response(status=204)
@@ -87,7 +110,17 @@ def agent_app(store, identities=None, worker_zip=None):
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc)) from None
         try:
-            return worker_zip(host, store.hosts[host])
+            return worker_zip(
+                host,
+                {
+                    **store.hosts[host],
+                    **(
+                        {"replacement": True}
+                        if request.headers.get("X-Worker-Replace") == "1"
+                        else {"upgrade_client": True}
+                    ),
+                },
+            )
         except Exception:
             store.end_update(host, owner)
             raise
@@ -131,6 +164,7 @@ def agent_app(store, identities=None, worker_zip=None):
     if worker_zip:
         app.router.add_post("/v1/hosts/update", update)
         app.router.add_delete("/v1/hosts/update", update)
+        app.router.add_patch("/v1/hosts/update", update)
     if identities:
         app.router.add_post("/v1/hosts/enroll", enroll)
     app.router.add_post("/v1/slots/sync", sync)

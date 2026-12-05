@@ -1,7 +1,9 @@
 """Launch the downloaded Windows ZIP and verify the dashboard sees both slots."""
 
 import asyncio
+import hashlib
 import io
+import json
 import os
 import ssl
 import subprocess
@@ -35,17 +37,51 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
             store = Inventory(":memory:", {})
             self.addCleanup(store.db.close)
 
+            runner = io.BytesIO()
+            with zipfile.ZipFile(runner, "w") as package:
+                package.writestr("bin/Runner.Listener.exe", b"test listener")
+                package.writestr("externals/.keep", b"")
+
+            async def download_package(request):
+                return web.Response(body=runner.getvalue())
+
+            assets = web.Application()
+            assets.router.add_get("/runner.zip", download_package)
+            asset_server = TestServer(assets)
+            await asset_server.start_server()
+            self.addAsyncCleanup(asset_server.close)
+
             def worker_zip(name, info):
-                return web.Response(
-                    body=identities.bundle(
-                        name,
-                        {
-                            **info,
-                            "url": str(server.make_url("/")).rstrip("/"),
-                            "cache_url": "http://127.0.0.1:5000/",
-                        },
-                    )
+                original = identities.bundle(
+                    name,
+                    {
+                        **info,
+                        "url": str(server.make_url("/")).rstrip("/"),
+                        "cache_url": "http://127.0.0.1:5000/",
+                    },
                 )
+                result = io.BytesIO()
+                with (
+                    zipfile.ZipFile(io.BytesIO(original)) as source,
+                    zipfile.ZipFile(result, "w") as target,
+                ):
+                    for entry in source.infolist():
+                        data = source.read(entry)
+                        if entry.filename == "ci-runner-packages.json":
+                            data = json.dumps(
+                                {
+                                    "win-x64": {
+                                        "url": str(
+                                            asset_server.make_url("/runner.zip")
+                                        ),
+                                        "sha256": hashlib.sha256(
+                                            runner.getvalue()
+                                        ).hexdigest(),
+                                    }
+                                }
+                            ).encode()
+                        target.writestr(entry, data)
+                return web.Response(body=result.getvalue())
 
             server = TestServer(
                 agent_app(store, identities, worker_zip),
@@ -96,9 +132,35 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     store.snapshot()["machines"],
                     [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
                 )
+                # Install a second, legacy service on this same PC. It has a valid
+                # host certificate and startup task but no hardware binding or claim.
+                alias = "old-" + host
+                store.configure(alias, config["pool"], 1)
+                old = root / "legacy"
+                with zipfile.ZipFile(
+                    io.BytesIO(
+                        worker_zip(
+                            alias, {**store.hosts[alias], "replacement": True}
+                        ).body
+                    )
+                ) as archive:
+                    archive.extractall(old)
+                legacy = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    str(old / "install-scheduled-host.py"),
+                    env={**os.environ, "LOCALAPPDATA": str(root)},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                legacy_out, _ = await asyncio.wait_for(
+                    legacy.communicate(), timeout=150
+                )
+                self.assertEqual(
+                    legacy.returncode, 0, legacy_out.decode(errors="replace")
+                )
                 updater = root / "extracted ZIP/update-worker.py"
-                updater.unlink()  # Exercise a standalone launcher on an existing installation.
-                for expected in (f"Updated {host}", f"{host} is up to date"):
+                # Use the copy in the worker ZIP to exercise the replacement protocol.
+                for expected in (f"Updated {host}",):
                     upgrade = await asyncio.create_subprocess_exec(
                         "cmd.exe",
                         "/d",
@@ -123,6 +185,20 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                         upgrade.returncode, 0, result.decode(errors="replace")
                     )
                     self.assertIn(expected.encode(), result)
+                self.assertEqual(set(store.hosts), {host})
+                self.assertFalse((root / "OpenSpeleo/scheduler" / alias).exists())
+                retired = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "schtasks.exe",
+                        "/Query",
+                        "/TN",
+                        f"org.openspeleo.scheduler.{alias}.1",
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(retired.returncode, 0)
                 self.assertEqual(
                     updater.read_bytes(),
                     (
@@ -150,6 +226,20 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(probe.returncode, 0, probe.stderr)
             finally:
+                if "alias" in locals():
+                    for cmd in ("/End", "/Delete"):
+                        await asyncio.to_thread(
+                            subprocess.run,
+                            [
+                                "schtasks.exe",
+                                cmd,
+                                "/TN",
+                                f"org.openspeleo.scheduler.{alias}.1",
+                                *(["/F"] if cmd == "/Delete" else []),
+                            ],
+                            capture_output=True,
+                            check=False,
+                        )
                 for n in (1, 2):
                     task = f"org.openspeleo.scheduler.{host}.{n}"
                     for cmd in (["/End", "/TN", task], ["/Delete", "/TN", task, "/F"]):

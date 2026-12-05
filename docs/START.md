@@ -59,13 +59,16 @@ once in a writable folder. On macOS, use `chmod +x start.sh` once after
 downloading. A standalone launcher retrieves its verified updater on first use.
 Subsequent updates refresh the launcher and updater from the scheduler.
 
-The script discovers the installed services and authenticates to the NAS using
-their host certificate. It updates its own file from the container, installs the
-scheduler’s worker scripts and service definitions, and starts the slots with
-the existing machine name and capacity. A busy machine reports its active work
-and can be updated after the job finishes. An unchanged installation reports
-that it is up to date. Runner binaries and machine-wide build tools remain under
-their respective provisioning procedures.
+Update discovers the worker installations for the CI account and pauses
+scheduling after their jobs finish. If a job is busy, retry after it finishes.
+The updater unregisters the scheduled tasks or LaunchAgents, replaces the worker
+directories, then installs a single machine with the selected name and process
+count. It waits for fresh heartbeats before retiring the other scheduler
+registrations and deleting the old directories. Machine-wide build tools and job
+history are preserved. Enrollment binds a hardware identifier to one scheduler
+name. If legacy names coexist, the updater prefers the single locally claimed
+name or the single custom name over historical defaults. If neither is unique,
+it asks which name to keep before making changes.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.

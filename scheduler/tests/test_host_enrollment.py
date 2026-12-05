@@ -42,7 +42,13 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
             kit.load_cert_chain(root / "enroll.pem", root / "enroll-key.pem")
             enroll = server.make_url("/v1/hosts/enroll")
             sync = server.make_url("/v1/slots/sync")
-            params = {"host": "studio", "pool": pool, "slots": 2, "claim": "a" * 64}
+            params = {
+                "host": "studio",
+                "pool": pool,
+                "slots": 2,
+                "claim": "a" * 64,
+                "machine": "c" * 64,
+            }
             async with ClientSession() as http:
                 for override, status in (
                     ({"host": "../escape"}, 400),
@@ -53,6 +59,14 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status, status)
                 response = await http.post(enroll, json=params, ssl=kit)
                 self.assertEqual(response.status, 200)
+                self.assertEqual(
+                    (
+                        await http.post(
+                            enroll, json=params | {"host": "duplicate"}, ssl=kit
+                        )
+                    ).status,
+                    409,
+                )
                 creds = await response.json()
                 self.assertEqual(
                     (

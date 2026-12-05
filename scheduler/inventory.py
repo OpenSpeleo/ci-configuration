@@ -24,6 +24,8 @@ class Inventory:
               available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
             CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS machines(id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS retired_hosts(host TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS host_claims(host TEXT PRIMARY KEY, digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS host_updates(host TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TEMP TABLE configured_hosts(host TEXT PRIMARY KEY, slots INTEGER NOT NULL);
@@ -41,11 +43,22 @@ class Inventory:
             r["host"]: {"pool": r["pool"], "slots": r["slots"]}
             for r in self.db.execute("SELECT * FROM enrolled_hosts")
         }
+        retired = {r[0] for r in self.db.execute("SELECT host FROM retired_hosts")}
         for name, host in (hosts | registered).items():
+            if name in retired:
+                continue
             self.configure(name, host["pool"], host["slots"], persist=False)
 
     def configure(
-        self, name, pool, slots, *, persist=True, claim=None, authenticated=False
+        self,
+        name,
+        pool,
+        slots,
+        *,
+        persist=True,
+        claim=None,
+        authenticated=False,
+        machine=None,
     ):
         if (
             not name
@@ -77,6 +90,10 @@ class Inventory:
                 "Wait for the higher-numbered processes to finish their jobs before reducing the count."
             )
         with self.db:
+            if machine:
+                self.bind_machine(machine, name)
+            if persist:
+                self.db.execute("DELETE FROM retired_hosts WHERE host=?", (name,))
             if claim:
                 self.db.execute(
                     "INSERT OR REPLACE INTO host_claims VALUES(?,?)", (name, claim)
@@ -95,6 +112,61 @@ class Inventory:
             )
         self.hosts[name] = {"pool": pool, "slots": slots}
         self.capacity[pool] += slots - (old["slots"] if old else 0)
+
+    def bind_machine(self, machine, host):
+        row = self.db.execute(
+            "SELECT host FROM machines WHERE id=? OR host=?", (machine, host)
+        ).fetchone()
+        if (
+            row
+            and not self.db.execute(
+                "SELECT 1 FROM machines WHERE id=? AND host=?", (machine, host)
+            ).fetchone()
+        ):
+            raise ValueError(f"Machine registration already exists as {row[0]}.")
+        self.db.execute("INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host))
+
+    def replace_machine(self, host, names, machine, owner, now):
+        if host not in names or any(
+            name not in self.hosts
+            or self.hosts[name]["pool"] != self.hosts[host]["pool"]
+            for name in names
+        ):
+            raise ValueError("Invalid replacement registrations")
+        aliases = set(names) - {host}
+        with self.db:
+            for name in names:
+                if not self.db.execute(
+                    "SELECT 1 FROM host_updates WHERE host=? AND owner=? AND expires>?",
+                    (name, owner, now),
+                ).fetchone():
+                    raise ValueError(
+                        "Each registration must authorize this replacement"
+                    )
+                if self.db.execute(
+                    "SELECT 1 FROM slots WHERE host=? AND lease<>''", (name,)
+                ).fetchone():
+                    raise ValueError("A slot is busy")
+            self.bind_machine(machine, host)
+            for name in aliases:
+                if self.db.execute(
+                    "SELECT 1 FROM machines WHERE host=?", (name,)
+                ).fetchone():
+                    raise ValueError("Another physical machine owns that registration")
+                for table in (
+                    "slots",
+                    "configured_hosts",
+                    "enrolled_hosts",
+                    "host_claims",
+                    "host_updates",
+                ):
+                    self.db.execute(f"DELETE FROM {table} WHERE host=?", (name,))
+                self.db.execute(
+                    "INSERT OR IGNORE INTO retired_hosts VALUES(?)", (name,)
+                )
+        for name in aliases:
+            retired = self.hosts.pop(name)
+            self.capacity[retired["pool"]] -= retired["slots"]
 
     def begin_update(self, host, owner, now):
         with self.db:

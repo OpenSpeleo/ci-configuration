@@ -2,14 +2,15 @@
 
 import argparse
 import ctypes
-import hashlib
 import io
 import json
 import os
 import platform
 import plistlib
 import re
+import runpy
 import shlex
+import shutil
 import ssl
 import subprocess
 import sys
@@ -19,7 +20,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 PREFIX = "org.openspeleo.scheduler."
@@ -118,8 +119,22 @@ def service_update(labels):
     """Retain the installed service definitions until the new workers connect."""
     folder = Path.home() / "Library/LaunchAgents"
     definitions = {}
+    running = set()
     for label in labels:
         if WINDOWS:
+            if (
+                subprocess.check_output(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        f"(Get-ScheduledTask -TaskName '{label}').State",
+                    ],
+                    text=True,
+                ).strip()
+                == "Running"
+            ):
+                running.add(label)
             definitions[label] = subprocess.check_output(
                 [
                     "powershell.exe",
@@ -129,9 +144,32 @@ def service_update(labels):
                 ]
             ).decode("utf-8-sig")
         else:
+            if (
+                subprocess.run(
+                    ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                ).returncode
+                == 0
+            ):
+                running.add(label)
             definitions[label] = (folder / (label + ".plist")).read_bytes()
     try:
-        stop_slots(labels)
+        stop_slots(running)
+        for label in labels:
+            if WINDOWS:
+                subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        f"$ErrorActionPreference='Stop'; Unregister-ScheduledTask -TaskName '{label}' -Confirm:$false",
+                    ],
+                    check=True,
+                )
+            else:
+                (folder / (label + ".plist")).unlink()
         yield
     except BaseException:
         for label, definition in definitions.items():
@@ -141,7 +179,12 @@ def service_update(labels):
                         "powershell.exe",
                         "-NoProfile",
                         "-Command",
-                        f"$ErrorActionPreference='Stop'; Register-ScheduledTask -TaskName '{label}' -Xml $env:OSPL_RESTORE_TASK -Force | Out-Null; Start-ScheduledTask -TaskName '{label}'",
+                        f"$ErrorActionPreference='Stop'; Register-ScheduledTask -TaskName '{label}' -Xml $env:OSPL_RESTORE_TASK -Force | Out-Null"
+                        + (
+                            f"; Start-ScheduledTask -TaskName '{label}'"
+                            if label in running
+                            else ""
+                        ),
                     ],
                     env={**os.environ, "OSPL_RESTORE_TASK": definition},
                     check=True,
@@ -150,6 +193,8 @@ def service_update(labels):
                 stop_slots([label])
                 path = folder / (label + ".plist")
                 publish(path, definition)
+                if label not in running:
+                    continue
                 subprocess.run(
                     ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)],
                     check=True,
@@ -157,20 +202,74 @@ def service_update(labels):
         raise
 
 
-def update(host, base, url, credentials, labels):
+def connection(values, owner):
+    _, url, credentials, _ = values
     tls = ssl.create_default_context(cafile=str(credentials / "server-ca.pem"))
     tls.load_cert_chain(credentials / "host.pem", credentials / "host-key.pem")
-    owner = uuid.uuid4().hex
 
-    def contact(method):
+    def contact(method, payload=None):
         req = urllib.request.Request(
-            url + "/v1/hosts/update", method=method, headers={"X-Update-ID": owner}
+            url + "/v1/hosts/update",
+            method=method,
+            data=json.dumps(payload).encode() if payload else None,
+            headers={
+                "X-Update-ID": owner,
+                "X-Worker-Replace": "1",
+                "Content-Type": "application/json",
+            },
         )
         with urllib.request.urlopen(req, context=tls, timeout=30) as response:
             return response.read()
 
-    payload = contact("POST")
-    try:
+    return contact
+
+
+def canonical_host(hosts):
+    if len(hosts) == 1:
+        return next(iter(hosts))
+    claimed = [
+        name
+        for name, (base, _, _, _) in hosts.items()
+        if (base / "enrollment-claim").is_file()
+    ]
+    if len(claimed) == 1:
+        return claimed[0]
+    custom = [
+        name
+        for name in claimed or hosts
+        if name not in {"mac-1", "mac-2", "windows-1", "windows-2"}
+    ]
+    if len(custom) == 1:
+        return custom[0]
+    choices = ", ".join(sorted(hosts))
+    if sys.stdin.isatty():
+        choice = input(
+            f"Multiple machine registrations exist. Which name should remain ({choices})? "
+        ).strip()
+        if choice in hosts:
+            return choice
+    raise SystemExit(
+        f"Cannot identify the machine to keep among {choices}. Run update interactively."
+    )
+
+
+def update(hosts):
+    host = canonical_host(hosts)
+    base, url, _, labels = hosts[host]
+    if any(v[1] != url or v[0].parent != base.parent for v in hosts.values()):
+        raise SystemExit(
+            "The installations belong to different schedulers or accounts."
+        )
+    owner = uuid.uuid4().hex
+    with ExitStack() as drains:
+        for name, values in hosts.items():
+            # Preserve the TLS context across local directory replacement.
+            contact = connection(values, owner)
+            data = contact("POST")
+            drains.callback(contact, "DELETE")
+            if name == host:
+                payload = data
+                primary = contact
         with (
             zipfile.ZipFile(io.BytesIO(payload)) as archive,
             tempfile.TemporaryDirectory() as temp,
@@ -181,15 +280,6 @@ def update(host, base, url, credentials, labels):
             names = sorted(archive.namelist())
             if any(Path(n).name != n or n in (".", "..") for n in names):
                 raise ValueError("Unexpected path in worker bundle")
-            digest = hashlib.sha256()
-            for name in names:
-                if name not in ("host-key.pem", "host.pem"):
-                    digest.update(
-                        name.encode()
-                        + b"\0"
-                        + hashlib.sha256(archive.read(name)).digest()
-                    )
-            revision = digest.hexdigest()
             script = Path(__file__).resolve()
             newest = archive.read("update-worker.py")
             if script.read_bytes() != newest:
@@ -202,38 +292,29 @@ def update(host, base, url, credentials, labels):
                 latest_launcher = archive.read(expected)
                 if path.read_bytes() != latest_launcher:
                     publish(path, latest_launcher)
-            marker = base / "installed-update"
-            if marker.exists() and marker.read_text() == revision:
-                print(f"{host} is up to date.")
-                return
             archive.extractall(temp)
-            if any((base / "slots").glob("*/.scheduler-lease")):
-                raise RuntimeError(
-                    "An unfinished local lease exists. Workers were left running."
-                )
-            with service_update(labels):
+            machine = runpy.run_path(str(Path(temp) / "worker-machine.py"))[
+                "machine_id"
+            ]()
+            if any(
+                any((v[0] / "slots").glob("*/.scheduler-lease")) for v in hosts.values()
+            ):
+                raise RuntimeError("A worker still owns a local job.")
+            all_labels = [label for values in hosts.values() for label in values[3]]
+            with service_update(all_labels), ExitStack() as restore:
                 started = time.time()
-                # Let the old supervisor release its slot before the new one starts.
-                for label in labels:
-                    lock = base / "slots" / label.rsplit(".", 1)[1] / ".scheduler.lock"
-                    if not lock.exists():
-                        continue
-                    for attempt in range(50):
-                        try:
-                            with lock.open("r+b") as stream:
-                                if WINDOWS:
-                                    import msvcrt
-
-                                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                                else:
-                                    import fcntl
-
-                                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except OSError:
-                            if attempt == 49:
-                                raise
-                            time.sleep(0.2)
+                old_dirs = []
+                for name, (directory, _, _, _) in hosts.items():
+                    old = directory.with_name(".replacing-" + owner + "-" + name)
+                    directory.rename(old)
+                    old_dirs.append(old)
+                    restore.callback(restore_directory, directory, old)
+                    if name == host:
+                        directory.mkdir(mode=0o700)
+                        claim = old / "enrollment-claim"
+                        if claim.exists():
+                            shutil.copy2(claim, directory / claim.name)
+                restore.callback(stop_replacements, labels)
                 subprocess.run(
                     [sys.executable, str(Path(temp) / "install-scheduled-host.py")],
                     check=True,
@@ -254,22 +335,44 @@ def update(host, base, url, credentials, labels):
                         raise RuntimeError(
                             "Updated workers did not connect to the scheduler."
                         )
-            publish(marker, revision.encode())
+                primary("PATCH", {"machine": machine, "hosts": list(hosts)})
+                restore.pop_all()
+            for old in old_dirs:
+                shutil.rmtree(old)
             print(f"Updated {host} ({config['slots']} slots).")
-    finally:
-        contact("DELETE")
+
+
+def stop_replacements(labels):
+    if WINDOWS:
+        for label in labels:
+            subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    f"$t=Get-ScheduledTask -TaskName '{label}' -ErrorAction SilentlyContinue; if ($t) {{ $t | Stop-ScheduledTask; $t | Unregister-ScheduledTask -Confirm:$false }}",
+                ],
+                check=True,
+            )
+    else:
+        stop_slots(labels)
+
+
+def restore_directory(directory, old):
+    if directory.exists():
+        shutil.rmtree(directory)
+    old.rename(directory)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
-    for host, values in installations().items():
-        try:
-            update(host, *values)
-        except urllib.error.HTTPError as exc:
-            raise SystemExit(
-                f"{host}: scheduler returned {exc.code}: {exc.read().decode()}"
-            ) from None
+    try:
+        update(installations())
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(
+            f"Scheduler returned {exc.code}: {exc.read().decode()}"
+        ) from None
 
 
 if __name__ == "__main__":
