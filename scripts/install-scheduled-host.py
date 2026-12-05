@@ -101,7 +101,9 @@ def install():
                 [*powershell, "-RegisterSlot", label],
                 env={
                     **os.environ,
-                    "OSPL_SLOT_EXE": sys.executable,
+                    "OSPL_SLOT_EXE": sys.base_prefix + "\\python.exe"
+                    if sys.prefix != sys.base_prefix
+                    else sys.executable,
                     "OSPL_SLOT_ROOT": str(root),
                     "OSPL_SLOT_ARGS": subprocess.list2cmdline(
                         ["-u", *args, "--log", str(root / "agent.log")]

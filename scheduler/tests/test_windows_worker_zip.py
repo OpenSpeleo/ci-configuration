@@ -86,3 +86,21 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                             capture_output=True,
                             check=False,
                         )
+                for n in (1, 2):
+                    lock = (
+                        root
+                        / "OpenSpeleo"
+                        / "scheduler"
+                        / host
+                        / "slots"
+                        / str(n)
+                        / ".scheduler.lock"
+                    )
+                    for attempt in range(50):
+                        try:
+                            lock.unlink(missing_ok=True)
+                            break
+                        except PermissionError:
+                            if attempt == 49:
+                                raise
+                            await asyncio.sleep(0.2)

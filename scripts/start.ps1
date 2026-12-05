@@ -1,7 +1,7 @@
 param([string]$RegisterSlot, [switch]$VerifySlots)
 $ErrorActionPreference = 'Stop'
 if ($VerifySlots) {
-    $slots = @(ConvertFrom-Json $env:OSPL_VERIFY_SLOTS)
+    $slots = ConvertFrom-Json -InputObject $env:OSPL_VERIFY_SLOTS
     $since = [datetime]::UtcNow
     $deadline = $since.AddSeconds(60)
     do {
