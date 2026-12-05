@@ -25,6 +25,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
     async def test_login_and_logout(self):
         login = await self.ui.get("/")
         self.assertEqual(login.url.path, "/login")
+        self.assertEqual(login.headers["Referrer-Policy"], "same-origin")
         self.assertIn('autocomplete="current-password"', await login.text())
         for path in ("/activity", "/refresh.js"):
             response = await self.ui.get(path)
@@ -38,6 +39,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         response = await self.ui.post(
             "/login",
             data={"username": "admin", "password": "test:pass"},
+            headers={"Origin": str(login.url.origin())},
             allow_redirects=False,
         )
         cookie = response.cookies[COOKIE]

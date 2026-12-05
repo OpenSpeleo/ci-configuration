@@ -59,7 +59,8 @@ def application(username, password, snapshot, setup=None):
         else:
             response = web.Response(status=401)
         response.headers["Cache-Control"] = "private, no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        # Browsers apply this policy to the Origin of ordinary HTML form posts.
+        response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             + (" https://github.com" if request.path == "/setup/github" else "")

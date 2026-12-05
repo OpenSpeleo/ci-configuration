@@ -4,11 +4,11 @@ services:
     image: ghcr.io/openspeleo/ci-configuration:latest
     environment:
       DASHBOARD_USERNAME: admin
-      DASHBOARD_PASSWORD: admin
+      DASHBOARD_PASSWORD: "choose-a-private-password"
     restart: unless-stopped
     ports:
-      - "9443:9443"
-      - "127.0.0.1:8090:8080"
+      - "9444:9443"
+      - "8090:8080"
     volumes:
       - scheduler-state:/var/lib/ospl
     healthcheck:

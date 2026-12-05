@@ -21,7 +21,7 @@ Sign in and select **Connect GitHub**. Approve and install the app on
 TitanMesh-StrataCore. The scheduler generates worker TLS credentials and saves
 the GitHub registration in the named volume.
 
-Open [the live activity dashboard](http://localhost:8090) for queue depth,
+Open the live activity dashboard at `http://<NAS-IP>:8090` for queue depth,
 running jobs, host slots and recent completions.
 
 See [Start the scheduler](docs/START.md) for GitHub App configuration, native

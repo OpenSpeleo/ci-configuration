@@ -8,9 +8,9 @@ docker compose up -d --pull always
 
 Compose pulls `ghcr.io/openspeleo/ci-configuration:latest`. The only mount is
 the named state volume. The dashboard login is written directly in the Compose
-file. The local preview uses `admin` / `admin` with a loopback dashboard port.
-For shared use choose a private password in the file and serve the UI over
-HTTPS.
+file. Set a private password in the file before starting the service. Open
+`http://<NAS-IP>:8090` from your LAN. Workers connect over mutual TLS on port
+9444 after GitHub setup.
 
 ## Connect GitHub and enroll hosts
 
@@ -35,14 +35,14 @@ HTTPS.
 
    ```sh
    python3 scripts/run-scheduled-slot.py --root /Users/ci/runner-1 --slot 1 \
-     --url https://nas.example:9443 --ca /Users/ci/tls/server-ca.pem \
+     --url https://nas.example:9444 --ca /Users/ci/tls/server-ca.pem \
      --cert /Users/ci/tls/host.pem --key /Users/ci/tls/host-key.pem
    ```
 
    On Windows use the same arguments in PowerShell with the host’s actual paths:
 
    ```powershell
-   python3 scripts/run-scheduled-slot.py --root C:\ospl-runners\slot-1 --slot 1 --url https://nas.example:9443 --ca C:\ospl-tls\server-ca.pem --cert C:\ospl-tls\host.pem --key C:\ospl-tls\host-key.pem
+   python3 scripts/run-scheduled-slot.py --root C:\ospl-runners\slot-1 --slot 1 --url https://nas.example:9444 --ca C:\ospl-tls\server-ca.pem --cert C:\ospl-tls\host.pem --key C:\ospl-tls\host-key.pem
    ```
 
 5. Check readiness and dispatch **Qualify self-hosted workers** for each pool
@@ -74,7 +74,7 @@ controls as subsequent operational work.
 
 ## Live dashboard
 
-Open **http://localhost:8090** on the machine running Compose and sign in with
+Open `http://<NAS-IP>:8090` in your browser and sign in with
 `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`. The read-only dashboard refreshes
 every three seconds. For each connected scale set it shows GitHub's running
 count, assigned jobs waiting for a runner, and available requests. Job lists
@@ -84,8 +84,6 @@ and can include jobs whose detail events were missed. Host slots show startup,
 idle, finishing and heartbeat loss independently. Completion history retains
 seven days, displaying the latest 25 attempts.
 
-The dashboard binds to loopback by default. On a remote NAS, use its HTTPS
-reverse proxy or forward the port with `ssh -L 18090:127.0.0.1:8090 user@nas`
-and open **http://localhost:18090**. Private keys live in the scheduler state
+For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private keys live in the scheduler state
 volume. Preserve that volume when upgrading so existing workers keep trusting
 the CA.
