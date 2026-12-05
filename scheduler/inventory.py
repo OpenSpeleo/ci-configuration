@@ -94,12 +94,12 @@ class Inventory:
             if occupied >= self.stats[pool]["totalAssignedJobs"]:
                 return None
             chosen = self.db.execute(
-                """SELECT host FROM current_slots WHERE pool=? GROUP BY host
+                """SELECT host, min(CASE WHEN available AND seen>=? AND lease='' THEN slot END) AS first_free FROM current_slots WHERE pool=? GROUP BY host
                 HAVING sum(available AND seen>=? AND lease='')>0
-                ORDER BY 1.0*sum(lease<>'')/count(*),max(issued),host LIMIT 1""",
-                (pool, now - 30),
-            ).fetchone()[0]
-            if chosen != name:
+                ORDER BY first_free,1.0*sum(lease<>'')/count(*),max(issued),host LIMIT 1""",
+                (now - 30, pool, now - 30),
+            ).fetchone()
+            if tuple(chosen) != (name, slot):
                 return None
             lease = f"{name}-{uuid4()}"
             self.db.execute(

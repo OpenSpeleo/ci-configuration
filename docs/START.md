@@ -10,7 +10,7 @@ Compose pulls `ghcr.io/openspeleo/ci-configuration:latest`. The only mount is
 the named state volume. The dashboard login is written directly in the Compose
 file. Set a private password in the file before starting the service. Open
 `http://<NAS-IP>:8090` from your LAN. Workers connect over mutual TLS on port
-9444 after GitHub setup.
+8443 after GitHub setup.
 
 ## Connect GitHub
 
@@ -32,43 +32,30 @@ Self-hosted runners → Read-only**, then approve the permission change in the
 organization installation settings. Monitoring requires only the GitHub
 connection.
 
-## Optional native worker setup for scheduler placement
+## Activate scheduler placement
 
-1. Under **Worker credentials**, download the ZIP for each physical host and
-   extract it on that host. It contains its client certificate, private key and
-   the server CA. The default inventory gives two slots each to `mac-1`,
-   `windows-1`, and `windows-2`. Slots show configured capacity; a heartbeat
-   confirms a worker is online. Each machine uses its own bundle. Re-download a
-   host bundle to renew its certificate before the annual expiry.
-2. Prepare each native slot with the
-   [worker installer](WORKERS.md#prepare-each-native-instance). Use its own
-   runner directory and sccache port. Start one polling process per slot under
-   the provisioned runner account. For example, on a Mac:
+Download the host ZIP under **Worker setup for load balancing**. Extract it on
+the matching machine and run the launcher once as the CI account. The Mac uses
+`bash start.sh`. Windows uses `.\start.ps1` in PowerShell. Each ZIP contains its
+client credentials, installer, runner supervisor and deployment addresses. The
+launcher provisions both slots in per-account directories, starts them, and
+installs a macOS LaunchAgent or Windows scheduled task for each slot at login.
+Use the provisioned Python and build tools already installed on the workers.
 
-   ```sh
-   python3 scripts/run-scheduled-slot.py --root /Users/ci/runner-1 --slot 1 \
-     --url https://nas.example:9444 --ca /Users/ci/tls/server-ca.pem \
-     --cert /Users/ci/tls/host.pem --key /Users/ci/tls/host-key.pem
-   ```
+The bundle uses the worker-facing NAS hostname saved during registration and
+port 8443. For a different published worker port set `WORKER_PORT` in Compose.
+The default cache URL is HTTP on the same hostname at port 5000. Override it
+with `CUSTOM_ACTIONS_RESULTS_URL` in Compose when the cache runs elsewhere.
+Download fresh bundles after changing either address.
 
-   On Windows use the same arguments in PowerShell with the host’s actual paths:
-
-   ```powershell
-   python3 scripts/run-scheduled-slot.py --root C:\ospl-runners\slot-1 --slot 1 --url https://nas.example:9444 --ca C:\ospl-tls\server-ca.pem --cert C:\ospl-tls\host.pem --key C:\ospl-tls\host-key.pem
-   ```
-
-3. Check readiness and dispatch **Qualify self-hosted workers** for each pool
-   before enabling its production route:
-
-   ```sh
-   docker compose exec scheduler /scheduler ready && echo "Pools ready"
-   ```
-
-   Readiness requires an active GitHub session and a recent host report per
-   configured pool. Check the actual qualification job for build tool, cache and
-   artifact behavior. Follow the
-   [cutover procedure](SCHEDULER.md#cutover-and-rollback) for repository
-   variables and hosted fallback.
+Check pool readiness with `docker compose exec scheduler /scheduler ready`.
+Before cutting over production, run **Qualify self-hosted workers** once per
+pool from a revision that targets the scale-set names. Wait for jobs on the
+existing listeners to finish before disabling those services. Jobs targeting
+`ospl-windows-x64` and `ospl-macos-arm64` use the scheduler. Each available slot
+reports to the NAS, which prefers free slot 1 across eligible machines before
+slot 2, then selects the least occupied host and breaks ties by prior placement.
+A job waits when all eligible slots are busy.
 
 ## Operation
 
@@ -79,10 +66,9 @@ and GitHub job status. Once the job and all post-actions have ended, clear the
 stale `.scheduler-lease` in that slot and restart its supervisor. Wait for
 active jobs to finish before changing slot identities or removing hosts.
 
-This initial supervisor runs foreground under the same account as its jobs.
-Limit this deployment to trusted workflows. The design describes separate
-supervisor credentials, service installers, automatic crash adoption and drain
-controls as subsequent operational work.
+Each supervisor runs under the CI login account. Limit this deployment to
+trusted workflows. The design describes separate supervisor credentials,
+automatic crash adoption and drain controls as subsequent operational work.
 
 ## Live dashboard
 

@@ -1,4 +1,4 @@
-#!/app/.venv/bin/python
+#!/app/scheduler/.venv/bin/python
 """Start the native runner controller, or probe its health/readiness."""
 
 import asyncio

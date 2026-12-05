@@ -84,7 +84,27 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             response = await ui.post("/setup/workers/mac-1")
             self.assertEqual(response.status, 200)
             with zipfile.ZipFile(io.BytesIO(await response.read())) as bundle:
+                settings = json.loads(bundle.read("worker.json"))
+                self.assertEqual(
+                    (settings["slots"], settings["url"], settings["cache_url"]),
+                    (2, "https://nas.example:8443", "http://nas.example:5000/"),
+                )
+                for entry in (
+                    "start.sh",
+                    "install-scheduled-host.py",
+                    "setup-ci-runner.py",
+                    "ci-runner-cleanup.py",
+                    "ci-runner-packages.json",
+                    "run-scheduled-slot.py",
+                ):
+                    self.assertTrue(bundle.read(entry))
                 bundle.extractall(root / "worker")
+            win_response = await ui.post("/setup/workers/windows-2")
+            with zipfile.ZipFile(io.BytesIO(await win_response.read())) as bundle:
+                self.assertTrue(bundle.read("start.ps1"))
+                self.assertEqual(
+                    json.loads(bundle.read("worker.json"))["host"], "windows-2"
+                )
             worker = root / "worker"
             client = ssl.create_default_context(cafile=str(worker / "server-ca.pem"))
             client.load_cert_chain(worker / "host.pem", worker / "host-key.pem")

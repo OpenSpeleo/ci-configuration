@@ -7,7 +7,7 @@ services:
       DASHBOARD_PASSWORD: "choose-a-private-password"
     restart: unless-stopped
     ports:
-      - "9444:9443"
+      - "8443:9443"
       - "8090:8080"
     volumes:
       - scheduler-state:/var/lib/ospl

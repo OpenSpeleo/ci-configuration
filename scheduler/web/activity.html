@@ -15,6 +15,6 @@
 {% elif not runner_error %}<p class="empty">{% if runner_inventory_read %}GitHub reports no runners labeled self-hosted.{% else %}Reading runners from GitHub…{% endif %}</p>{% endif %}</section>{% endif %}
 <section><h2>Recent completions</h2>{% if recent %}{{ joblist(recent) }}{% else %}<p class="empty">No completed jobs recorded.</p>{% endif %}</section>
 
-{% if configured and managed %}<section><details><summary>Worker credentials for scheduler placement</summary>
-{% for host in host_names %}<form action="/setup/workers/{{ host }}" method="post"><button type="submit">Download {{ host }} credentials</button></form>{% endfor %}
+{% if configured and managed %}<section><details><summary>Worker setup for load balancing</summary>
+{% for host in host_names %}<form action="/setup/workers/{{ host }}" method="post"><button type="submit">Download {{ host }} setup ZIP</button></form>{% endfor %}
 </details></section>{% endif %}

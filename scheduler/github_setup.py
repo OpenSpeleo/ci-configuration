@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -206,7 +207,28 @@ class GitHubSetup:
         if host not in self.hosts or not self.config_path.exists():
             raise web.HTTPNotFound()
         return web.Response(
-            body=self.identities.bundle(host),
+            body=self.identities.bundle(
+                host,
+                {
+                    **self.hosts[host],
+                    "url": str(
+                        URL.build(
+                            scheme="https",
+                            host=self.app["worker_host"],
+                            port=int(os.getenv("WORKER_PORT", "8443")),
+                        )
+                    ),
+                    "cache_url": os.getenv("CUSTOM_ACTIONS_RESULTS_URL")
+                    or str(
+                        URL.build(
+                            scheme="http",
+                            host=self.app["worker_host"],
+                            port=5000,
+                            path="/",
+                        )
+                    ),
+                },
+            ),
             content_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{host}-tls.zip"'},
         )

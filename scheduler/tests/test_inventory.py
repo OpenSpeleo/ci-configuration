@@ -35,6 +35,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_burst_balance_and_deduplication(self):
         self.assertTrue(self.store.ready())
+        self.assertIsNone(self.poll("m1", 2))
         _, lease = self.poll("m1")
         self.assertIsNone(self.poll("m1", 2))
         self.assertIsNotNone(self.poll("m2"))
@@ -42,6 +43,16 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(self.poll("m1", active=lease))
         with self.assertRaises(ValueError):
             self.poll("m1", active="wrong lease")
+
+    def test_all_slots_busy_until_one_finishes(self):
+        self.store.record(POOL, [], {**self.stats, "totalAssignedJobs": 5})
+        occupied = {}
+        for host, slot in (("m1", 1), ("m2", 1), ("m1", 2), ("m2", 2)):
+            _, lease = self.poll(host, slot)
+            occupied[host, slot] = lease
+        for (host, slot), lease in occupied.items():
+            self.assertIsNone(self.poll(host, slot, active=lease))
+        self.assertIsNotNone(self.poll("m2", 2, finished=occupied["m2", 2]))
 
     def test_restart_keeps_reservations_and_history(self):
         _, lease = self.poll("m1")

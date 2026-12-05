@@ -2,6 +2,7 @@
 
 import io
 import ipaddress
+import json
 import os
 import tempfile
 import zipfile
@@ -128,10 +129,24 @@ class WorkerIdentity:
         publish(path, cert + key)
         return path
 
-    def bundle(self, host):
+    def bundle(self, host, config):
         key, cert = issue(host, (self.key, self.ca))
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
+            scripts = Path(__file__).resolve().parent.parent / "scripts"
+            launcher = (
+                "start.ps1" if config["pool"] == "ospl-windows-x64" else "start.sh"
+            )
+            for name in (
+                launcher,
+                "install-scheduled-host.py",
+                "run-scheduled-slot.py",
+                "setup-ci-runner.py",
+                "ci-runner-packages.json",
+                "ci-runner-cleanup.py",
+            ):
+                archive.write(scripts / name, name)
+            archive.writestr("worker.json", json.dumps({"host": host, **config}))
             archive.writestr("server-ca.pem", self.ca_pem)
             archive.writestr("host.pem", cert)
             archive.writestr("host-key.pem", key)
