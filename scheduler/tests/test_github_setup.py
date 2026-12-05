@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dashboard import application
 from github_setup import GitHubSetup
+from inventory import Inventory
 
 
 @asynccontextmanager
@@ -83,3 +84,44 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             worker = root / "worker"
             client = ssl.create_default_context(cafile=str(worker / "server-ca.pem"))
             client.load_cert_chain(worker / "host.pem", worker / "host-key.pem")
+
+    def test_upgrade_managed_inventory_preserves_registration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = {
+                "app_installation_id": 123,
+                "hosts": {
+                    "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
+                    "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
+                    "mac-2": {"pool": "ospl-macos-arm64", "slots": 2},
+                },
+            }
+            path = root / "scheduler.json"
+            path.write_text(json.dumps(config))
+            database = root / "scheduler.db"
+            Inventory(database, config["hosts"]).db.close()
+            setup = GitHubSetup(root, None)
+            saved = json.loads(path.read_bytes())
+            self.assertEqual(saved["app_installation_id"], 123)
+            inventory = Inventory(database, saved["hosts"])
+            self.addCleanup(inventory.db.close)
+            expected = {
+                "mac-1": "ospl-macos-arm64",
+                "windows-1": "ospl-windows-x64",
+                "windows-2": "ospl-windows-x64",
+            }
+            self.assertEqual(set(setup.status()["host_names"]), set(expected))
+            self.assertEqual(
+                [
+                    (s["host"], s["slot"], s["pool"])
+                    for s in inventory.snapshot()["slots"]
+                ],
+                [
+                    (host, slot, pool)
+                    for host, pool in expected.items()
+                    for slot in (1, 2)
+                ],
+            )
+            saved["hosts"]["windows-1"]["slots"] = 3
+            path.write_text(json.dumps(saved))
+            self.assertEqual(GitHubSetup(root, None).hosts, saved["hosts"])

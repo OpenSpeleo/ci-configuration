@@ -32,12 +32,20 @@ class Inventory:
             CREATE TABLE IF NOT EXISTS slots(host TEXT, slot INTEGER, pool TEXT, seen INTEGER DEFAULT 0,
               available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
+            CREATE TEMP TABLE configured_hosts(host TEXT PRIMARY KEY, slots INTEGER NOT NULL);
+            CREATE TEMP VIEW current_slots AS
+              SELECT s.* FROM slots s JOIN configured_hosts h ON h.host=s.host
+              WHERE s.slot<=h.slots;
             CREATE TABLE IF NOT EXISTS jobs(pool TEXT NOT NULL, request INTEGER NOT NULL, name TEXT NOT NULL,
               repo TEXT NOT NULL, run INTEGER NOT NULL, runner TEXT NOT NULL, phase INTEGER NOT NULL,
               result TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(pool,request));
             CREATE INDEX IF NOT EXISTS jobs_phase_time ON jobs(phase,updated DESC);
         """)
         with self.db:
+            self.db.executemany(
+                "INSERT INTO configured_hosts VALUES (?,?)",
+                ((name, host["slots"]) for name, host in hosts.items()),
+            )
             self.db.execute("UPDATE slots SET seen=0,available=0")
             self.db.executemany(
                 """INSERT INTO slots(host,slot,pool) VALUES(?,?,?)
@@ -51,7 +59,7 @@ class Inventory:
 
     def ready(self):
         recent = self.db.execute(
-            "SELECT DISTINCT pool FROM slots WHERE seen>=?", (time.time() - 30,)
+            "SELECT DISTINCT pool FROM current_slots WHERE seen>=?", (time.time() - 30,)
         )
         return set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
 
@@ -79,14 +87,14 @@ class Inventory:
             if lease or not available or pool not in self.clients:
                 return None
             occupied = self.db.execute(
-                """SELECT count(*) FROM slots WHERE pool=? AND lease<>''
+                """SELECT count(*) FROM current_slots WHERE pool=? AND lease<>''
                 AND finishing=0 AND (confirmed OR issued>=?)""",
                 (pool, now - 90),
             ).fetchone()[0]
             if occupied >= self.stats[pool]["totalAssignedJobs"]:
                 return None
             chosen = self.db.execute(
-                """SELECT host FROM slots WHERE pool=? GROUP BY host
+                """SELECT host FROM current_slots WHERE pool=? GROUP BY host
                 HAVING sum(available AND seen>=? AND lease='')>0
                 ORDER BY 1.0*sum(lease<>'')/count(*),max(issued),host LIMIT 1""",
                 (pool, now - 30),
@@ -170,10 +178,8 @@ class Inventory:
                 }
             )
         slots, leases = [], {}
-        for row in self.db.execute("SELECT * FROM slots ORDER BY host,slot"):
+        for row in self.db.execute("SELECT * FROM current_slots ORDER BY host,slot"):
             slot = dict(row)
-            if slot["slot"] > self.hosts.get(slot["host"], {}).get("slots", 0):
-                continue
             if not slot["seen"]:
                 state = "Awaiting host"
             elif time.time() - slot["seen"] > 30:

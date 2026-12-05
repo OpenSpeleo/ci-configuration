@@ -25,9 +25,10 @@ file. Set a private password in the file before starting the service. Open
    with an account allowed to register and install apps for OpenSpeleo.
 3. Under **Worker credentials**, download the ZIP for each physical host and
    extract it on that host. It contains its client certificate, private key and
-   the server CA. The default inventory gives two slots each to `windows-1`,
-   `mac-1` and `mac-2`. Each machine uses its own bundle. Re-download a host
-   bundle to renew its certificate before the annual expiry.
+   the server CA. The default inventory gives two slots each to `mac-1`,
+   `windows-1`, and `windows-2`. Slots show configured capacity; a heartbeat
+   confirms a worker is online. Each machine uses its own bundle. Re-download a
+   host bundle to renew its certificate before the annual expiry.
 4. Prepare each native slot with the
    [worker installer](WORKERS.md#prepare-each-native-instance). Use its own
    runner directory and sccache port. Start one polling process per slot under

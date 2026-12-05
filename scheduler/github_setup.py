@@ -19,7 +19,7 @@ REPOSITORY = "OpenSpeleo/TitanMesh-StrataCore"
 HOSTS = {
     "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
     "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
-    "mac-2": {"pool": "ospl-macos-arm64", "slots": 2},
+    "windows-2": {"pool": "ospl-windows-x64", "slots": 2},
 }
 REGISTER = "https://github.com/organizations/OpenSpeleo/settings/apps/new"
 
@@ -31,6 +31,18 @@ class GitHubSetup:
         self.identities = WorkerIdentity(self.root)
         self.app_path = self.root / "github-app.json"
         self.config_path = self.root / "scheduler.json"
+        self.hosts = HOSTS
+        if self.config_path.is_file():
+            cfg = json.loads(self.config_path.read_bytes())
+            previous = {
+                "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
+                "mac-2": {"pool": "ospl-macos-arm64", "slots": 2},
+                "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
+            }
+            if cfg["hosts"] == previous:
+                cfg["hosts"] = HOSTS
+                publish(self.config_path, json.dumps(cfg).encode())
+            self.hosts = cfg["hosts"]
         self.app = (
             json.loads(self.app_path.read_bytes()) if self.app_path.exists() else None
         )
@@ -40,7 +52,7 @@ class GitHubSetup:
     def status(self):
         return {
             "managed": True,
-            "host_names": sorted(HOSTS),
+            "host_names": sorted(self.hosts),
             "install_url": self.app["html_url"] + "/installations/new"
             if self.app
             else None,
@@ -176,7 +188,7 @@ class GitHubSetup:
 
     async def download(self, request):
         host = request.match_info["host"]
-        if host not in HOSTS or not self.config_path.exists():
+        if host not in self.hosts or not self.config_path.exists():
             raise web.HTTPNotFound()
         return web.Response(
             body=self.identities.bundle(host),
