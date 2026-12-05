@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,7 +37,9 @@ class ScheduledWorkspaceTests(unittest.TestCase):
             }
             for outcome in (0, 1):
                 with patch.object(slot.subprocess, "Popen") as spawn:
-                    child = slot.launch_job(root, config, "test")
+                    child = slot.launch_job(
+                        root, slot.job_directory(root), config, "test"
+                    )
                     child.poll.return_value = outcome
                     call = spawn.call_args
                     job = call.kwargs["cwd"]
@@ -66,8 +69,32 @@ class ScheduledWorkspaceTests(unittest.TestCase):
                 ),
                 self.assertRaises(OSError),
             ):
-                slot.launch_job(root, {}, "test")
+                slot.launch_job(root, slot.job_directory(root), {}, "test")
             self.assertFalse((root / "current-job").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS runner shell paths")
+    def test_bash_action_runs_from_application_support_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "Library/Application Support/slots/1"
+            (root / "bin").mkdir(parents=True)
+            (root / "externals").mkdir()
+            exe = root / "bin/Runner.Listener"
+            exe.write_text(
+                "#!/bin/bash\nset -eu\n"
+                "mkdir -p _work/_temp\n"
+                "export GITHUB_OUTPUT=$PWD/_work/_temp/outputs\n"
+                "echo 'echo toolchain=stable >> $GITHUB_OUTPUT' > _work/_temp/action.sh\n"
+                "bash $PWD/_work/_temp/action.sh\n"
+            )
+            exe.chmod(0o700)
+            job = slot.job_directory(root)
+            self.assertNotEqual(job, slot.job_directory(root.parent / "2"))
+            self.addCleanup(slot.remove_job_tree, job)
+            proc = slot.launch_job(root, job, os.environ, "test")
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertEqual(
+                (job / "_work/_temp/outputs").read_text(), "toolchain=stable\n"
+            )
 
     @unittest.skipIf(os.name == "nt", "Fixture listener is a POSIX executable")
     def test_supervisor_cleans_before_advertising_available(self):

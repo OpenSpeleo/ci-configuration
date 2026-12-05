@@ -1,6 +1,7 @@
 """Serve one provisioned native runner slot using the NAS scheduler."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -58,9 +59,27 @@ def remove_job_tree(path):
             time.sleep(1)
 
 
-def launch_job(root, env, jit):
+def job_directory(root):
+    """Keep macOS shell-script and command-file paths free of installation whitespace."""
+    if sys.platform != "darwin" or not any(c.isspace() for c in str(root)):
+        return root / "current-job"
+    parent = Path("/private/tmp") / f"openspeleo-jobs-{os.getuid()}"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    info = parent.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError(
+            f"Expected a private worker directory owned by this user: {parent}"
+        )
+    # Distinct for every installed slot, stable across supervisor restarts.
+    return parent / hashlib.sha256(os.fsencode(root)).hexdigest()
+
+
+def launch_job(root, job, env, jit):
     """Start the listener from a clean, disposable copy of the runner package."""
-    job = root / "current-job"
     job.mkdir(mode=0o700)
     try:
         for directory in ("bin", "externals"):
@@ -139,6 +158,9 @@ def run(args):
     # Migrate idle scheduled slots and clear any abandoned pre-launch data.
     for directory in ("current-job", "_work", "persistent-cache"):
         remove_job_tree(root / directory)
+    job = job_directory(root)
+    if job != root / "current-job":
+        remove_job_tree(job)
     child = None
     lease = ""
     finished = ""
@@ -146,14 +168,15 @@ def run(args):
     while True:
         if child is not None and child.poll() is not None:
             print(f"{lease} exited with status {child.returncode}", flush=True)
-            remove_job_tree(root / "current-job")
+            remove_job_tree(job)
             marker.unlink()
             finished, child, lease = lease, None, ""
         report = {
             "slot": args.slot,
             "active": lease,
             "finished": finished,
-            "available": child is None and shutil.disk_usage(root).free >= 50 * 1024**3,
+            "available": child is None
+            and shutil.disk_usage(job.parent).free >= 50 * 1024**3,
         }
         request = Request(
             args.url.rstrip("/") + "/v1/slots/sync",
@@ -181,7 +204,7 @@ def run(args):
                 journal.flush()
                 os.fsync(journal.fileno())
             try:
-                child = launch_job(root, env, assignment["jit"])
+                child = launch_job(root, job, env, assignment["jit"])
             except Exception:
                 # No child was started. Release the local interlock so startup can retry.
                 marker.unlink()
