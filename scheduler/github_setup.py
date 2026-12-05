@@ -33,7 +33,8 @@ class GitHubSetup:
         self.identities = WorkerIdentity(self.root)
         self.app_path = self.root / "github-app.json"
         self.config_path = self.root / "scheduler.json"
-        self.hosts = HOSTS
+        self.inventory = None
+        self.hosts = {}
         if self.config_path.is_file():
             cfg = json.loads(self.config_path.read_bytes())
             previous = {
@@ -75,6 +76,8 @@ class GitHubSetup:
         ui.router.add_get("/setup/github/callback", self.complete)
         ui.router.add_get("/setup/github/installed", self.installed)
         ui.router.add_post("/setup/workers/{host}", self.download)
+        ui.router.add_get("/setup/download/{platform:macos|windows}", self.runner_form)
+        ui.router.add_post("/setup/download/{platform:macos|windows}", self.runner_form)
 
     async def begin(self, request):
         if self.app:
@@ -193,7 +196,7 @@ class GitHubSetup:
             "github_url": "https://github.com/" + PLACEMENT_REPOSITORY,
             "app_client_id": self.app["client_id"],
             "app_installation_id": int(installation["id"]),
-            "hosts": HOSTS,
+            "hosts": {},
         }
         self.identities.server(self.app["worker_host"])
         publish(self.config_path, json.dumps(cfg).encode())
@@ -201,15 +204,51 @@ class GitHubSetup:
     async def installed(self, request):
         return web.Response(status=303, headers={"Location": "/"})
 
+    async def runner_form(self, request):
+        if self.inventory is None:
+            raise web.HTTPServiceUnavailable(
+                text="Connect GitHub before downloading a runner."
+            )
+        platform = request.match_info["platform"]
+        ctx = {"platform": "macOS" if platform == "macos" else "Windows", "count": 2}
+        if request.method == "GET":
+            return request.app[RENDER]("runner-download.html", ctx)
+        fields = await request.post()
+        name = str(fields.get("name", "")).strip().lower()
+        count = str(fields.get("processes", "")).strip()
+        ctx.update(name=name, count=count)
+        pool = "ospl-macos-arm64" if platform == "macos" else "ospl-windows-x64"
+        try:
+            if not re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name
+            ) or re.fullmatch(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])", name):
+                raise ValueError(
+                    "Enter a machine name using letters, numbers and hyphens."
+                )
+            if not re.fullmatch(r"[0-9]{1,2}", count) or not 1 <= int(count) <= 64:
+                raise ValueError("Enter a process count from 1 to 64.")
+            config = {"pool": pool, "slots": int(count)}
+            result = self.worker_zip(name, config)
+            self.inventory.configure(name, pool, int(count))
+        except ValueError as exc:
+            return request.app[RENDER](
+                "runner-download.html", {**ctx, "error": str(exc)}, status=400
+            )
+        return result
+
     async def download(self, request):
         host = request.match_info["host"]
-        if host not in self.hosts or not self.config_path.exists():
+        hosts = self.inventory.hosts if self.inventory else self.hosts
+        if host not in hosts or not self.config_path.exists():
             raise web.HTTPNotFound()
+        return self.worker_zip(host, hosts[host])
+
+    def worker_zip(self, host, config):
         return web.Response(
             body=self.identities.bundle(
                 host,
                 {
-                    **self.hosts[host],
+                    **config,
                     "url": str(
                         URL.build(
                             scheme="https",

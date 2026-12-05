@@ -234,7 +234,7 @@ class ScaleSet(GitHubInstallation):
     async def consume(self, capacity, record):
         last_id = 0
         while True:
-            message = await self.queue("GET", last_id=last_id, capacity=capacity)
+            message = await self.queue("GET", last_id=last_id, capacity=capacity())
             if message is None:
                 continue
             if message["messageType"] != "RunnerScaleSetJobMessages":
@@ -252,13 +252,16 @@ class ScaleSet(GitHubInstallation):
             last_id = message["messageId"]
 
 
-async def listen(client, capacity, store):
+async def listen(client, store):
     while True:
+        if not store.capacity[client.pool]:
+            await asyncio.sleep(2)
+            continue
         try:
             stats = await client.open()
             store.record(client.pool, [], stats)
             store.clients[client.pool] = client
-            await client.consume(capacity, store.record)
+            await client.consume(lambda: store.capacity[client.pool], store.record)
         except (
             aiohttp.ClientError,
             TimeoutError,

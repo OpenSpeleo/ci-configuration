@@ -12,8 +12,8 @@
 <div class="split"><section><h2>Queue</h2>{% if queue %}{{ joblist(queue) }}{% else %}<p class="empty">No queued jobs observed.</p>{% endif %}</section><section><h2>Currently running</h2>{% if active %}{{ joblist(active) }}{% else %}<p class="empty">No running jobs observed.</p>{% endif %}</section></div>
 <section><h2>Recent completions</h2>{% if recent %}{{ joblist(recent) }}{% else %}<p class="empty">No completed jobs recorded.</p>{% endif %}</section>
 
-{% if configured and managed %}<section><details><summary>Worker setup for load balancing</summary>
-{% for host in host_names %}<form action="/setup/workers/{{ host }}" method="post"><button type="submit">Download {{ host }} setup ZIP</button></form>{% endfor %}
+{% if configured and managed %}<section><h2>Worker setup</h2><div class="permission-actions"><a class="permission-button" href="/setup/download/macos">Download macOS Runner</a><a class="permission-button" href="/setup/download/windows">Download Windows Runner</a></div>
+
 {% if app_permissions_url %}<div class="permission-actions"><a class="permission-button" href="{{ app_permissions_url }}" target="_blank" rel="noopener noreferrer">Adjust GitHub permissions</a>
 <a href="{{ installation_settings_url }}" target="_blank" rel="noopener noreferrer">Review installation permissions</a></div>{% endif %}
-</details></section>{% endif %}
+</section>{% endif %}

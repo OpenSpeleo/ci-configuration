@@ -156,14 +156,16 @@ async def run():
         tls.verify_mode = ssl.CERT_REQUIRED
         tls.load_cert_chain(cert_path, key_path)
         store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
+        if setup:
+            setup.inventory = store
         stack.callback(store.db.close)
         await serve(stack, agent_app(store), "0.0.0.0", 9443, tls)
         async with asyncio.TaskGroup() as listeners:
             tasks = [
                 listeners.create_task(
-                    listen(ScaleSet(http, cfg, private_key, name), capacity, store)
+                    listen(ScaleSet(http, cfg, private_key, name), store)
                 )
-                for name, capacity in store.capacity.items()
+                for name in ("ospl-macos-arm64", "ospl-windows-x64")
             ]
             await stop.wait()
             for task in tasks:

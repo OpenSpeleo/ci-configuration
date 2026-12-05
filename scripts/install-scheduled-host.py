@@ -146,7 +146,10 @@ def install():
         )
 
     if windows:
-        print(f"Waiting for both agents to connect to {cfg['url']} ...", flush=True)
+        print(
+            f"Waiting for {len(scheduled_slots)} agents to connect to {cfg['url']} ...",
+            flush=True,
+        )
         subprocess.run(
             [*powershell, "-VerifySlots"],
             check=True,

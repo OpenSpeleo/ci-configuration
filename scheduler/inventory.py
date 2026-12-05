@@ -13,19 +13,8 @@ PHASES = ("JobAvailable", "JobAssigned", "JobStarted", "JobCompleted")
 
 class Inventory:
     def __init__(self, path, hosts):
-        if not hosts:
-            raise ValueError("Configure at least one host")
-        self.hosts = hosts
+        self.hosts = {}
         self.capacity = Counter()
-        for name, host in hosts.items():
-            if (
-                not name
-                or host["pool"] not in ("ospl-macos-arm64", "ospl-windows-x64")
-                or type(host["slots"]) is not int
-                or not 1 <= host["slots"] <= 64
-            ):
-                raise ValueError("Invalid host inventory")
-            self.capacity[host["pool"]] += host["slots"]
         self.clients = {}
         self.stats = {}
         self.db = sqlite3.connect(path)
@@ -34,6 +23,7 @@ class Inventory:
             CREATE TABLE IF NOT EXISTS slots(host TEXT, slot INTEGER, pool TEXT, seen INTEGER DEFAULT 0,
               available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
               finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
+            CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
             CREATE TEMP TABLE configured_hosts(host TEXT PRIMARY KEY, slots INTEGER NOT NULL);
             CREATE TEMP VIEW current_slots AS
               SELECT s.* FROM slots s JOIN configured_hosts h ON h.host=s.host
@@ -44,27 +34,60 @@ class Inventory:
             CREATE INDEX IF NOT EXISTS jobs_phase_time ON jobs(phase,updated DESC);
         """)
         with self.db:
-            self.db.executemany(
-                "INSERT INTO configured_hosts VALUES (?,?)",
-                ((name, host["slots"]) for name, host in hosts.items()),
-            )
             self.db.execute("UPDATE slots SET seen=0,available=0")
-            self.db.executemany(
-                """INSERT INTO slots(host,slot,pool) VALUES(?,?,?)
-                ON CONFLICT(host,slot) DO UPDATE SET pool=excluded.pool""",
-                (
-                    (name, i, h["pool"])
-                    for name, h in hosts.items()
-                    for i in range(1, h["slots"] + 1)
-                ),
+        registered = {
+            r["host"]: {"pool": r["pool"], "slots": r["slots"]}
+            for r in self.db.execute("SELECT * FROM enrolled_hosts")
+        }
+        for name, host in (hosts | registered).items():
+            self.configure(name, host["pool"], host["slots"], persist=False)
+
+    def configure(self, name, pool, slots, *, persist=True):
+        if (
+            not name
+            or pool not in ("ospl-macos-arm64", "ospl-windows-x64")
+            or type(slots) is not int
+            or not 1 <= slots <= 64
+        ):
+            raise ValueError("Invalid host inventory")
+        old = self.hosts.get(name)
+        if old and old["pool"] != pool:
+            raise ValueError("This name is already used on another platform.")
+        if (
+            old
+            and slots < old["slots"]
+            and self.db.execute(
+                "SELECT 1 FROM current_slots WHERE host=? AND slot>? AND lease<>'' LIMIT 1",
+                (name, slots),
+            ).fetchone()
+        ):
+            raise ValueError(
+                "Wait for the higher-numbered processes to finish their jobs before reducing the count."
             )
+        with self.db:
+            if persist:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO enrolled_hosts VALUES(?,?,?)",
+                    (name, pool, slots),
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO configured_hosts VALUES(?,?)", (name, slots)
+            )
+            self.db.executemany(
+                "INSERT INTO slots(host,slot,pool) VALUES(?,?,?) ON CONFLICT(host,slot) DO UPDATE SET pool=excluded.pool",
+                ((name, i, pool) for i in range(1, slots + 1)),
+            )
+        self.hosts[name] = {"pool": pool, "slots": slots}
+        self.capacity[pool] += slots - (old["slots"] if old else 0)
 
     def ready(self):
         recent = self.db.execute(
             "SELECT DISTINCT pool FROM current_slots WHERE seen>=?",
             (time.time() - HEARTBEAT_SECONDS,),
         )
-        return set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
+        return bool(self.capacity) and set(self.capacity) == self.clients.keys() == {
+            r[0] for r in recent
+        }
 
     def reserve(self, name, report, now):
         """A reservation is committed before asynchronous JIT registration begins."""

@@ -101,7 +101,7 @@ class ScaleSetTests(unittest.IsolatedAsyncioTestCase):
                 pool = ScaleSet(http, cfg, key, "ospl-macos-arm64")
                 self.assertEqual(await pool.open(), stats)
                 task = asyncio.create_task(
-                    pool.consume(2, lambda *args: events.append(args))
+                    pool.consume(lambda: 2, lambda *args: events.append(args))
                 )
                 try:
                     await asyncio.wait_for(acknowledged.wait(), 3)
