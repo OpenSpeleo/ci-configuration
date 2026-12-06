@@ -92,6 +92,7 @@ def agent_app(store, identities=None, worker_zip=None):
         owner = request.headers.get("X-Update-ID", "")
         if not re.fullmatch("[0-9a-f]{32}", owner):
             raise web.HTTPBadRequest(text="Invalid update ID")
+        force = request.headers.get("X-Worker-Force") == "1"
         if request.method == "PATCH":
             try:
                 info = await request.json()
@@ -102,7 +103,9 @@ def agent_app(store, identities=None, worker_zip=None):
                     or not isinstance(machine, str)
                 ):
                     raise ValueError("Invalid machine replacement")
-                store.replace_machine(host, names, machine, owner, int(time.time()))
+                store.replace_machine(
+                    host, names, machine, owner, int(time.time()), force=force
+                )
             except (TypeError, KeyError, ValueError) as exc:
                 raise web.HTTPConflict(text=str(exc)) from None
             return web.Response(status=204)
@@ -110,7 +113,7 @@ def agent_app(store, identities=None, worker_zip=None):
             store.end_update(host, owner)
             return web.Response(status=204)
         try:
-            store.begin_update(host, owner, int(time.time()))
+            store.begin_update(host, owner, int(time.time()), force=force)
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc)) from None
         try:

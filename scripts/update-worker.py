@@ -11,6 +11,7 @@ import re
 import runpy
 import shlex
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -117,8 +118,99 @@ def stop_slots(labels):
                 subprocess.run(["launchctl", "bootout", target], check=True)
 
 
+def process_snapshot():
+    """Read parentage and process birth times so a reused PID is never targeted."""
+    if WINDOWS:
+        command = (
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,"
+            "@{n='born';e={$_.CreationDate.ToFileTimeUtc().ToString()}},CommandLine | ConvertTo-Json -Compress"
+        )
+        rows = json.loads(
+            subprocess.check_output(
+                ["powershell.exe", "-NoProfile", "-Command", command], text=True
+            )
+        )
+        return {
+            r["ProcessId"]: (r["ParentProcessId"], r["born"], r["CommandLine"] or "")
+            for r in rows
+        }
+    rows = subprocess.check_output(
+        ["ps", "-axww", "-o", "pid=,ppid=,lstart=,command="],
+        env={**os.environ, "LC_ALL": "C"},
+        text=True,
+    ).splitlines()
+    result = {}
+    for row in rows:
+        fields = row.split(None, 7)
+        if len(fields) >= 7:
+            result[int(fields[0])] = (
+                int(fields[1]),
+                " ".join(fields[2:7]),
+                fields[7] if len(fields) == 8 else "",
+            )
+    return result
+
+
+def worker_processes(hosts, processes):
+    """Identify installed supervisors and their descendants before stopping services."""
+    selected = set()
+    for base, _, credentials, labels in hosts.values():
+        for (cert, _, _), label in zip(credentials, labels, strict=True):
+            supervisor = os.path.normcase(str(cert.with_name("run-scheduled-slot.py")))
+            root = os.path.normcase(str(base / "slots" / label.rsplit(".", 1)[1]))
+            for pid, (_, _, command) in processes.items():
+                cmd = os.path.normcase(command)
+                if supervisor in cmd and "--root" in cmd and root in cmd:
+                    selected.add(pid)
+    while (
+        descendants := {
+            pid for pid, (parent, _, _) in processes.items() if parent in selected
+        }
+        - selected
+    ):
+        selected.update(descendants)
+    return {pid: processes[pid][1] for pid in selected}
+
+
+def shutdown(hosts):
+    """Stop this account's installed slots and any job children that survive service stop."""
+    tracked = worker_processes(hosts, process_snapshot())
+    stop_slots([label for _, _, _, labels in hosts.values() for label in labels])
+    deadline = time.monotonic() + 30
+    while tracked:
+        current = process_snapshot()
+        tracked = {
+            pid: born
+            for pid, born in tracked.items()
+            if pid in current and current[pid][1] == born
+        }
+        if not tracked:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Worker processes still running: {sorted(tracked)}")
+        for pid in tracked:
+            if WINDOWS:
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+                    check=False,
+                    capture_output=True,
+                )
+            else:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.2)
+    for base, _, _, _ in hosts.values():
+        for marker in (base / "slots").glob("*/.scheduler-lease"):
+            marker.unlink(missing_ok=True)
+    print(
+        "Stopped worker services and active jobs on " + ", ".join(sorted(hosts)) + "."
+    )
+
+
 @contextmanager
-def service_update(labels):
+def service_update(labels, force_hosts=None):
     """Retain the installed service definitions until the new workers connect."""
     folder = Path.home() / "Library/LaunchAgents"
     definitions = {}
@@ -159,7 +251,10 @@ def service_update(labels):
                 running.add(label)
             definitions[label] = (folder / (label + ".plist")).read_bytes()
     try:
-        stop_slots(running)
+        if force_hosts:
+            shutdown(force_hosts)
+        else:
+            stop_slots(running)
         for label in labels:
             if WINDOWS:
                 subprocess.run(
@@ -233,7 +328,7 @@ def worker_tls(base, credentials, launcher_dir):
     )
 
 
-def connection(values, owner):
+def connection(values, owner, force):
     base, url, credentials, _ = values
     tls = worker_tls(base, credentials, Path(__file__).resolve().parent)
 
@@ -244,6 +339,7 @@ def connection(values, owner):
             data=json.dumps(payload).encode() if payload else None,
             headers={
                 "X-Update-ID": owner,
+                "X-Worker-Force": "1" if force else "0",
                 "X-Worker-Replace": "1",
                 "Content-Type": "application/json",
             },
@@ -283,7 +379,7 @@ def canonical_host(hosts):
     )
 
 
-def update(hosts):
+def update(hosts, *, force=False):
     host = canonical_host(hosts)
     base, url, _, labels = hosts[host]
     if any(v[1] != url or v[0].parent != base.parent for v in hosts.values()):
@@ -294,7 +390,7 @@ def update(hosts):
     with ExitStack() as drains:
         for name, values in hosts.items():
             # Preserve the TLS context across local directory replacement.
-            contact = connection(values, owner)
+            contact = connection(values, owner, force)
             data = contact("POST")
             drains.callback(contact, "DELETE")
             if name == host:
@@ -326,12 +422,15 @@ def update(hosts):
             machine = runpy.run_path(str(Path(temp) / "worker-machine.py"))[
                 "machine_id"
             ]()
-            if any(
+            if not force and any(
                 any((v[0] / "slots").glob("*/.scheduler-lease")) for v in hosts.values()
             ):
                 raise RuntimeError("A worker still owns a local job.")
             all_labels = [label for values in hosts.values() for label in values[3]]
-            with service_update(all_labels), ExitStack() as restore:
+            with (
+                service_update(all_labels, hosts if force else None),
+                ExitStack() as restore,
+            ):
                 started = time.time()
                 old_dirs = []
                 for name, (directory, _, _, _) in hosts.items():
@@ -396,9 +495,18 @@ def restore_directory(directory, old):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("command", nargs="?", choices=["shutdown"])
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Stop active jobs before replacing this worker",
+    )
+    args = parser.parse_args()
     try:
-        update(installations())
+        if args.command == "shutdown":
+            shutdown(installations())
+        else:
+            update(installations(), force=args.force)
     except urllib.error.HTTPError as exc:
         raise SystemExit(
             f"Scheduler returned {exc.code}: {exc.read().decode()}"

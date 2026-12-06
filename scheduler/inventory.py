@@ -214,7 +214,7 @@ class Inventory:
             (host, f"{uuid4().hex}.worker"),
         )
 
-    def replace_machine(self, host, names, machine, owner, now):
+    def replace_machine(self, host, names, machine, owner, now, *, force=False):
         if host not in names or any(
             name not in self.hosts
             or self.hosts[name]["pool"] != self.hosts[host]["pool"]
@@ -231,7 +231,13 @@ class Inventory:
                     raise ValueError(
                         "Each registration must authorize this replacement"
                     )
-                if self.db.execute(
+                if force:
+                    # The updater has stopped the old services and confirmed the replacements.
+                    self.db.execute(
+                        "UPDATE slots SET lease='',issued=0,confirmed=0,finishing=0 WHERE host=?",
+                        (name,),
+                    )
+                elif self.db.execute(
                     "SELECT 1 FROM slots WHERE host=? AND lease<>''", (name,)
                 ).fetchone():
                     raise ValueError("A slot is busy")
@@ -246,7 +252,7 @@ class Inventory:
             retired = self.hosts.pop(name)
             self.capacity[retired["pool"]] -= retired["slots"]
 
-    def begin_update(self, host, owner, now):
+    def begin_update(self, host, owner, now, *, force=False):
         with self.db:
             self.db.execute("DELETE FROM host_updates WHERE expires<=?", (now,))
             existing = self.db.execute(
@@ -254,9 +260,12 @@ class Inventory:
             ).fetchone()
             if existing and existing[0] != owner:
                 raise ValueError("An update is already running on this machine.")
-            if self.db.execute(
-                "SELECT 1 FROM current_slots WHERE host=? AND lease<>''", (host,)
-            ).fetchone():
+            if (
+                not force
+                and self.db.execute(
+                    "SELECT 1 FROM current_slots WHERE host=? AND lease<>''", (host,)
+                ).fetchone()
+            ):
                 raise ValueError(
                     "A worker has a job. Run the updater again when it finishes."
                 )

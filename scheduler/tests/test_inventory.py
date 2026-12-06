@@ -67,6 +67,26 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.poll("m1", active="wrong lease")
 
+    def test_force_update_replaces_busy_slots_after_owning_the_update(self):
+        _, lease = self.poll("m1")
+        self.poll("m1", active=lease)
+        with self.assertRaisesRegex(ValueError, "has a job"):
+            self.store.begin_update("m1", "owner", self.now)
+        self.store.begin_update("m1", "owner", self.now, force=True)
+        with self.assertRaisesRegex(ValueError, "already running"):
+            self.store.begin_update("m1", "other", self.now, force=True)
+        self.assertIsNone(self.poll("m1", 2))
+        self.store.replace_machine(
+            "m1", ["m1"], "a" * 64, "owner", self.now, force=True
+        )
+        self.store.end_update("m1", "owner")
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT lease FROM slots WHERE host='m1' AND slot=1"
+            ).fetchone()[0],
+            "",
+        )
+
     def test_all_slots_busy_until_one_finishes(self):
         self.store.record(POOL, [], {**self.stats, "totalAssignedJobs": 5})
         occupied = {}

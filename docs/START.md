@@ -56,6 +56,12 @@ Windows:
 - macOS: `./start.sh update`
 - Windows: `.\start.cmd update`
 
+Append `--force` to either update command to stop active jobs and replace the
+worker immediately. To stop all slots and their active jobs on this machine
+without updating, run `./start.sh shutdown` on macOS or `.\start.cmd shutdown`
+on Windows. Shutdown works offline and keeps registration and autostart. Slots
+start again at the next macOS login or Windows boot.
+
 For an older installation, save the current
 [macOS launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.sh)
 or

@@ -92,14 +92,7 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
             )
             await server.start_server(ssl=tls)
             self.addAsyncCleanup(server.close)
-            bundle = identities.bundle(
-                None,
-                {
-                    **config,
-                    "url": str(server.make_url("/")).rstrip("/"),
-                    "cache_url": "http://127.0.0.1:5000/",
-                },
-            )
+            bundle = worker_zip(None, config).body
             with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
                 archive.extractall(root / "extracted ZIP")
             (root / "OpenSpeleo/scheduler/stale-m1/bundles").mkdir(parents=True)
@@ -243,6 +236,37 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                         text=True,
                     )
                     self.assertEqual(probe.returncode, 0, probe.stderr)
+                stopped = await asyncio.create_subprocess_exec(
+                    "cmd.exe",
+                    "/d",
+                    "/c",
+                    "start.cmd",
+                    "shutdown",
+                    cwd=updater.parent,
+                    env={
+                        **os.environ,
+                        "LOCALAPPDATA": str(root),
+                        "PATH": str(Path(sys.executable).parent)
+                        + os.pathsep
+                        + os.environ["PATH"],
+                    },
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                output, _ = await asyncio.wait_for(stopped.communicate(), timeout=90)
+                self.assertEqual(stopped.returncode, 0, output.decode(errors="replace"))
+                for n in (1, 2):
+                    state = await asyncio.to_thread(
+                        subprocess.check_output,
+                        [
+                            "powershell.exe",
+                            "-NoProfile",
+                            "-Command",
+                            f"(Get-ScheduledTask -TaskName 'org.openspeleo.scheduler.{host}.{n}').State",
+                        ],
+                        text=True,
+                    )
+                    self.assertEqual(state.strip(), "Ready")
             finally:
                 if "alias" in locals():
                     for cmd in ("/End", "/Delete"):
