@@ -4,8 +4,8 @@
 {% elif managed %}<form action="/setup/github" method="post"><details><summary>Worker connection address</summary><label>NAS hostname or IP <input name="worker_host" placeholder="Use dashboard hostname"></label></details><button type="submit">Connect GitHub</button></form>{% endif %}</section>
 {% else %}
 <section><h2>Connected machines</h2>
-{% if machines %}<div class="scroll"><table><thead><tr><th>Machine</th><th>Running jobs</th><th>Workers online / configured</th></tr></thead>
-<tbody>{% for machine in machines %}<tr><td>{{ machine.name }}</td><td>{{ machine.jobs }}</td><td>{{ machine.workers }} / {{ machine.capacity }}</td></tr>{% endfor %}</tbody></table></div>
+{% if machines %}<div class="scroll"><table><thead><tr><th>Machine</th><th>Running jobs</th><th>Workers online / configured</th><th>Worker commit</th></tr></thead>
+<tbody>{% for machine in machines %}<tr><td>{{ machine.name }}</td><td>{{ machine.jobs }}</td><td>{{ machine.workers }} / {{ machine.capacity }}</td><td>{% for commit in machine.commits %}{% if commit %}<a href="https://github.com/OpenSpeleo/ci-configuration/commit/{{ commit }}" title="{{ commit }}"><code>{{ commit[:12] }}</code></a>{% else %}Unknown{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Waiting for a worker heartbeat. Start the slot agents on a machine to see it here.</p>{% endif %}</section>
 <section><h2>Runner pools</h2><div class="pools">{% for pool in pools %}<article><div class="pool-title"><h3>{{ pool.name }}</h3>{% if pool.live %}<span class="status on">Connected</span>{% else %}<span class="status">Connecting</span>{% endif %}</div><dl><div><dt>Queued</dt><dd>{% if pool.live %}{{ pool.queued }}{% else %}—{% endif %}</dd></div><div><dt>Running</dt><dd>{% if pool.live %}{{ pool.running }}{% else %}—{% endif %}</dd></div><div><dt>Available requests</dt><dd>{% if pool.live %}{{ pool.available }}{% else %}—{% endif %}</dd></div></dl></article>{% endfor %}</div><p class="note">Queue and job activity cover the scheduler’s scale sets.</p></section>
 {% endif %}

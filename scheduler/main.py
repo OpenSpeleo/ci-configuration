@@ -139,6 +139,8 @@ def agent_app(store, identities=None, worker_zip=None):
                 not isinstance(report, dict)
                 or type(report.get("slot")) is not int
                 or not 1 <= report["slot"] <= store.hosts[host]["slots"]
+                or not isinstance(report.get("commit", ""), str)
+                or not re.fullmatch(r"(?:[0-9a-f]{40})?", report.get("commit", ""))
                 or type(report.get("available", False)) is not bool
                 or any(
                     not isinstance(report.get(k, ""), str)

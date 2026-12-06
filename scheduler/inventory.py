@@ -40,6 +40,12 @@ class Inventory:
             CREATE INDEX IF NOT EXISTS jobs_phase_time ON jobs(phase,updated DESC);
         """)
         with self.db:
+            if "worker_commit" not in {
+                r["name"] for r in self.db.execute("PRAGMA table_info(slots)")
+            }:
+                self.db.execute(
+                    "ALTER TABLE slots ADD COLUMN worker_commit TEXT NOT NULL DEFAULT ''"
+                )
             self.db.execute("UPDATE slots SET seen=0,available=0")
         registered = {
             r["host"]: {"pool": r["pool"], "slots": r["slots"]}
@@ -296,9 +302,18 @@ class Inventory:
             if active and active != lease:
                 raise ValueError("Unexpected lease")
             self.db.execute(
-                """UPDATE slots SET seen=?,available=?,lease=?,confirmed=?,
+                """UPDATE slots SET seen=?,available=?,lease=?,confirmed=?,worker_commit=?,
                 finishing=CASE WHEN ?='' THEN 0 ELSE finishing END WHERE host=? AND slot=?""",
-                (now, available, lease, bool(active), lease, name, slot),
+                (
+                    now,
+                    available,
+                    lease,
+                    bool(active),
+                    report.get("commit", ""),
+                    lease,
+                    name,
+                    slot,
+                ),
             )
             if lease or not available or pool not in self.clients:
                 return None
@@ -414,6 +429,7 @@ class Inventory:
                 leases[slot["lease"]] = slot
         machines = self.db.execute(
             """SELECT s.host AS name, count(*) AS workers, h.slots AS capacity,
+                      group_concat(DISTINCT s.worker_commit) AS commits,
                       sum(EXISTS(SELECT 1 FROM jobs j WHERE j.pool=s.pool
                                  AND j.runner=s.lease AND j.phase=2 AND s.lease<>'')) AS jobs
                FROM current_slots s JOIN configured_hosts h ON s.host=h.host
@@ -425,7 +441,10 @@ class Inventory:
             "configured": True,
             "pools": pools,
             "slots": slots,
-            "machines": [dict(machine) for machine in machines],
+            "machines": [
+                dict(machine, commits=sorted(machine["commits"].split(",")))
+                for machine in machines
+            ],
         }
         for section, phases, limit in (
             ("queue", (0, 1), 100),

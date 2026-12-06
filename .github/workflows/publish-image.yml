@@ -95,6 +95,7 @@ jobs:
           context: .
           file: scheduler/Dockerfile
           platforms: linux/amd64,linux/arm64
+          build-args: WORKER_COMMIT=${{ github.sha }}
           push: true
           tags: |
             ${{ steps.registry.outputs.image }}:latest

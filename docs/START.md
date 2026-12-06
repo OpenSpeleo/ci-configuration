@@ -124,8 +124,10 @@ assignment when known, workflow run links and recent completion results. Totals
 come from GitHub's scale-set statistics and can include jobs whose detail events
 were missed. Connected machines shows one row per host with a worker heartbeat
 in the last 30 seconds. Each row counts running jobs matched to those workers
-and shows online workers against configured slots. Completion history retains
-seven days, displaying the latest 25 attempts.
+and shows online workers against configured slots. Worker commit links to the
+ci-configuration commit installed on each live worker. Distinct commits appear
+together during an update. Older workers show Unknown until updated. Completion
+history retains seven days, displaying the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so

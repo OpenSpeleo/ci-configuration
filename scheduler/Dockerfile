@@ -14,5 +14,7 @@ RUN uv run --locked --no-sync python -m unittest discover -s tests \
     && install -d -o runner /var/lib/ospl \
     && chmod +x /app/scheduler/main.py \
     && ln -s /app/scheduler/main.py /scheduler
+ARG WORKER_COMMIT
+RUN printf '%s\n' "$WORKER_COMMIT" > /app/scripts/worker-commit
 USER 10001
 ENTRYPOINT ["uv", "run", "--locked", "--no-sync", "python", "main.py"]

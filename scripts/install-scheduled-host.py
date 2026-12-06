@@ -186,6 +186,7 @@ def install():
             dest.chmod(0o600)
     for name in (
         "server-ca.pem",
+        "worker-commit",
         "run-scheduled-slot.py",
         "setup-ci-runner.py",
         "ci-runner-packages.json",

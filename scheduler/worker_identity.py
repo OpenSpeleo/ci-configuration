@@ -156,6 +156,10 @@ class WorkerIdentity:
                 "ci-runner-cleanup.py",
             ):
                 archive.write(scripts / name, name)
+            revision = scripts / "worker-commit"
+            archive.writestr(
+                "worker-commit", revision.read_bytes() if revision.exists() else b""
+            )
             archive.writestr(
                 "worker.json", json.dumps(dict(config, host=host) if host else config)
             )

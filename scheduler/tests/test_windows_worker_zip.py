@@ -67,6 +67,8 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     for entry in source.infolist():
                         data = source.read(entry)
+                        if entry.filename == "worker-commit":
+                            data = b"c" * 40
                         if entry.filename == "ci-runner-packages.json":
                             data = json.dumps(
                                 {
@@ -131,7 +133,15 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b"all 2 slots received a heartbeat", output)
                 self.assertEqual(
                     store.snapshot()["machines"],
-                    [{"name": host, "capacity": 2, "workers": 2, "jobs": 0}],
+                    [
+                        {
+                            "name": host,
+                            "capacity": 2,
+                            "workers": 2,
+                            "jobs": 0,
+                            "commits": ["c" * 40],
+                        }
+                    ],
                 )
                 # Install a second, legacy service on this same PC. It has a valid
                 # host certificate and startup task but no hardware binding or claim.

@@ -136,6 +136,8 @@ def launch_job(root, job, env, jit):
 
 
 def run(args):
+    revision_file = Path(__file__).with_name("worker-commit")
+    commit = revision_file.read_text().strip() if revision_file.exists() else ""
     root = args.root.resolve(strict=True)
     if urlsplit(args.url).scheme != "https":
         raise ValueError("The scheduler URL requires HTTPS")
@@ -174,6 +176,7 @@ def run(args):
             finished, child, lease = lease, None, ""
         report = {
             "slot": args.slot,
+            "commit": commit,
             "active": lease,
             "finished": finished,
             "available": child is None

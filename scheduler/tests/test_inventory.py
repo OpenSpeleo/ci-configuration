@@ -80,7 +80,7 @@ class InventoryTests(unittest.TestCase):
     def test_connected_machines_count_live_slots_and_started_jobs(self):
         _, lease = self.poll("m1")
         self.poll("m1", active=lease)
-        idle = {"name": "m1", "workers": 2, "capacity": 2, "jobs": 0}
+        idle = {"name": "m1", "workers": 2, "capacity": 2, "jobs": 0, "commits": [""]}
         self.assertEqual(self.store.snapshot()["machines"][0], idle)
         event = {
             "messageType": "JobStarted",
@@ -104,6 +104,18 @@ class InventoryTests(unittest.TestCase):
             )
         with patch("inventory.time.time", return_value=self.now + 31):
             self.assertEqual(self.store.snapshot()["machines"], [])
+
+    def test_dashboard_tracks_commits_of_live_slots(self):
+        self.poll("m1", commit="a" * 40)
+        self.assertEqual(
+            self.store.snapshot()["machines"][0]["commits"], ["", "a" * 40]
+        )
+        self.poll("m1", 2, commit="b" * 40)
+        self.assertEqual(
+            self.store.snapshot()["machines"][0]["commits"], ["a" * 40, "b" * 40]
+        )
+        self.poll("m1", commit="b" * 40)
+        self.assertEqual(self.store.snapshot()["machines"][0]["commits"], ["b" * 40])
 
     def test_restart_keeps_reservations_and_history(self):
         _, lease = self.poll("m1")
