@@ -125,15 +125,20 @@ Open `http://<NAS-IP>:8090` in your browser and sign in with
 survives container updates through the state volume. Signing out revokes that
 browser session. The read-only dashboard refreshes every three seconds. For each
 connected scale set it shows GitHub's running count, assigned jobs waiting for a
-runner, and available requests. Job lists show observed requests, names, host
-assignment when known, workflow run links and recent completion results. Totals
-come from GitHub's scale-set statistics and can include jobs whose detail events
-were missed. Connected machines shows one row per host with a worker heartbeat
-in the last 30 seconds. Each row counts running jobs matched to those workers
-and shows online workers against configured slots. Worker commit links to the
-ci-configuration commit installed on each live worker. Distinct commits appear
-together during an update. Older workers show Unknown until updated. Completion
-history retains seven days, displaying the latest 25 attempts.
+runner, and available requests. Queue and Currently running show GitHub Actions
+jobs across repositories accessible to the installation, including GitHub-hosted
+jobs. Each row links to the job on GitHub. Running jobs show the assigned
+runner. Recent completions includes every outcome and uses the browser’s local
+timezone. Grant the app **Repository permissions → Actions → Read-only** and
+approve that permission on its organization installation. Failed API reads are
+visible on the dashboard.
+
+Job activity refreshes from GitHub about every 30 seconds. Connected machines
+shows each machine’s last heartbeat and the number of slots seen within the past
+30 seconds. Disconnected machines keep their last heartbeat. Worker commit links
+to the ci-configuration commit installed on each live worker. Distinct commits
+appear together during an update. Older workers show Unknown until updated.
+Completion history retains seven days, displaying the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so

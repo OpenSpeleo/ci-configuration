@@ -124,8 +124,10 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(process.returncode, 0, output.decode(errors="replace"))
                 self.assertIn(b"all 2 slots received a heartbeat", output)
+                machines = store.snapshot()["machines"]
+                self.assertGreater(machines[0].pop("last_seen"), 0)
                 self.assertEqual(
-                    store.snapshot()["machines"],
+                    machines,
                     [
                         {
                             "name": host,

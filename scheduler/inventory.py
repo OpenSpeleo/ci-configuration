@@ -4,7 +4,6 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from datetime import UTC, datetime
 from uuid import uuid4
 
 HEARTBEAT_SECONDS = 30
@@ -46,7 +45,7 @@ class Inventory:
                 self.db.execute(
                     "ALTER TABLE slots ADD COLUMN worker_commit TEXT NOT NULL DEFAULT ''"
                 )
-            self.db.execute("UPDATE slots SET seen=0,available=0")
+            self.db.execute("UPDATE slots SET available=0")
         registered = {
             r["host"]: {"pool": r["pool"], "slots": r["slots"]}
             for r in self.db.execute("SELECT * FROM enrolled_hosts")
@@ -417,7 +416,7 @@ class Inventory:
                     "available": stats.get("totalAvailableJobs", 0),
                 }
             )
-        slots, leases = [], {}
+        slots = []
         for row in self.db.execute("SELECT * FROM current_slots ORDER BY host,slot"):
             slot = dict(row)
             if not slot["seen"]:
@@ -434,19 +433,17 @@ class Inventory:
                 state = "Idle" if slot["available"] else "Unavailable"
             slot["state"] = state
             slots.append(slot)
-            if slot["lease"]:
-                leases[slot["lease"]] = slot
         machines = self.db.execute(
-            """SELECT s.host AS name, count(*) AS workers, h.slots AS capacity,
-                      group_concat(DISTINCT s.worker_commit) AS commits,
-                      sum(EXISTS(SELECT 1 FROM jobs j WHERE j.pool=s.pool
+            """SELECT s.host AS name, sum(s.seen>=:cutoff) AS workers, h.slots AS capacity, max(s.seen) AS last_seen,
+                      coalesce(group_concat(DISTINCT CASE WHEN s.seen>=:cutoff THEN s.worker_commit END), group_concat(DISTINCT s.worker_commit)) AS commits,
+                      sum(s.seen>=:cutoff AND EXISTS(SELECT 1 FROM jobs j WHERE j.pool=s.pool
                                  AND j.runner=s.lease AND j.phase=2 AND s.lease<>'')) AS jobs
                FROM current_slots s JOIN configured_hosts h ON s.host=h.host
-               WHERE s.seen>0 AND s.seen>=?
+               WHERE s.seen>0
                GROUP BY s.host,h.slots ORDER BY s.host""",
-            (time.time() - HEARTBEAT_SECONDS,),
+            {"cutoff": time.time() - HEARTBEAT_SECONDS},
         )
-        view = {
+        return {
             "configured": True,
             "pools": pools,
             "slots": slots,
@@ -455,38 +452,3 @@ class Inventory:
                 for machine in machines
             ],
         }
-        for section, phases, limit in (
-            ("queue", (0, 1), 100),
-            ("active", (2, 2), 100),
-            ("recent", (3, 3), 25),
-        ):
-            jobs = []
-            for row in self.db.execute(
-                """SELECT * FROM jobs WHERE phase BETWEEN ? AND ?
-                    ORDER BY updated DESC,request DESC LIMIT ?""",
-                (*phases, limit),
-            ):
-                j = dict(row)
-                j["state"] = (
-                    "Available",
-                    "Queued",
-                    "Running",
-                    j["result"] or "Completed",
-                )[j["phase"]]
-                j["time"] = datetime.fromtimestamp(j["updated"], UTC).strftime(
-                    "%b %d %H:%M UTC"
-                )
-                j["name"] = j["name"] or f"Job request {j['request']}"
-                j["url"] = (
-                    f"https://github.com/{j['repo']}/actions/runs/{j['run']}"
-                    if j["repo"] and j["run"]
-                    else ""
-                )
-                if section == "active" and (slot := leases.get(j["runner"])):
-                    slot["job"] = j["name"]
-                    if slot["state"] == "Runner online":
-                        slot["state"] = "Running"
-                    j["runner"] = f"{slot['host']} / slot {slot['slot']}"
-                jobs.append(j)
-            view[section] = jobs
-        return view

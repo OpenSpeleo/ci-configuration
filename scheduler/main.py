@@ -22,6 +22,7 @@ from aiohttp import web
 from github_setup import ORGANIZATION, GitHubSetup
 from inventory import Inventory
 from scaleset import RequestFailed, ScaleSet, listen
+from workflow_activity import WorkflowActivity
 
 logger = logging.getLogger(__name__)
 
@@ -215,17 +216,21 @@ async def run():
         )
         if setup:
             config_path = setup.config_path
+
+        def dashboard_state():
+            if store is None:
+                return {"configured": False}
+            state = store.snapshot()
+            return {
+                **state,
+                **activity.snapshot(state["slots"]),
+                "installation_settings_url": installation_settings_url,
+            }
+
         ui = dashboard.application(
             os.getenv("DASHBOARD_USERNAME"),
             os.getenv("DASHBOARD_PASSWORD"),
-            lambda: (
-                {
-                    **store.snapshot(),
-                    "installation_settings_url": installation_settings_url,
-                }
-                if store
-                else {"configured": False}
-            ),
+            dashboard_state,
             setup=setup,
             session_path="/var/lib/ospl/dashboard-sessions.db",
         )
@@ -268,6 +273,7 @@ async def run():
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
         tls.verify_mode = ssl.CERT_REQUIRED
         tls.load_cert_chain(cert_path, key_path)
+        activity = WorkflowActivity(http, cfg, private_key)
         store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
         if setup:
             setup.inventory = store
@@ -290,6 +296,7 @@ async def run():
                 )
                 for name in ("ospl-macos-arm64", "ospl-windows-x64")
             ]
+            tasks.append(listeners.create_task(activity.listen()))
             await stop.wait()
             for task in tasks:
                 task.cancel()

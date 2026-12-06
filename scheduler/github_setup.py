@@ -121,6 +121,7 @@ class GitHubSetup:
                 "url": "https://github.com/OpenSpeleo/ci-configuration",
             },
             "default_permissions": {
+                "actions": "read",
                 "administration": "write",
                 "metadata": "read",
             },
