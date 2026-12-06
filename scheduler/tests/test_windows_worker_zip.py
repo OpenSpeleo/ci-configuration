@@ -124,6 +124,17 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(process.returncode, 0, output.decode(errors="replace"))
                 self.assertIn(b"all 2 slots received a heartbeat", output)
+                import winreg
+
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Control\FileSystem",
+                    access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+                ) as filesystem:
+                    self.assertEqual(
+                        winreg.QueryValueEx(filesystem, "LongPathsEnabled"),
+                        (1, winreg.REG_DWORD),
+                    )
                 machines = store.snapshot()["machines"]
                 self.assertGreater(machines[0].pop("last_seen"), 0)
                 self.assertEqual(

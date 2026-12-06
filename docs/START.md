@@ -39,10 +39,11 @@ fails, the window shows the task result and the latest error from the slot’s
 supervisor and deployment addresses. The launcher provisions the requested slots
 in per-account directories, starts them, and installs a macOS LaunchAgent for
 each slot at login. Windows slots run in a background session at system startup,
-before sign-in. Windows jobs use short per-slot paths under
-`%USERPROFILE%\.ospl-jobs` for checkouts, build outputs, and temporary caches.
-The worker clears the slot workspace between jobs. Use the provisioned Python
-and build tools already installed on the workers.
+before sign-in. Windows installation and updates enable the machine-wide Win32
+long-path setting before launching the workers. Windows jobs use short per-slot
+paths under `%USERPROFILE%\.ospl-jobs` for checkouts, build outputs, and
+temporary caches. The worker clears the slot workspace between jobs. Use the
+provisioned Python and build tools already installed on the workers.
 
 After removing a worker locally, wait for its heartbeat to expire (30 seconds).
 In **Worker setup**, click **Remove offline registration** for the old machine

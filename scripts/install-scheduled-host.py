@@ -136,11 +136,18 @@ def install():
         raise SystemExit("Download the bundle for this machine's operating system.")
     if windows:
         import ctypes
+        import winreg
 
         if not ctypes.windll.shell32.IsUserAnAdmin():
             raise SystemExit(
                 "Right-click start.cmd and select Run as administrator to register workers at Windows startup."
             )
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\FileSystem",
+            access=winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
+        ) as filesystem:
+            winreg.SetValueEx(filesystem, "LongPathsEnabled", 0, winreg.REG_DWORD, 1)
     else:
         os.umask(0o077)
     starter = "host" not in cfg
