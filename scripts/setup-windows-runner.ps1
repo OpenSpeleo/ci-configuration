@@ -27,9 +27,10 @@ function Install-Packages {
 }
 
 Install-Packages visualstudio2022buildtools
-Install-Packages visualstudio2022-workload-vctools --package-parameters '--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100'
+$atlComponent = 'Microsoft.VisualStudio.Component.VC.ATL'
+Install-Packages visualstudio2022-workload-vctools --package-parameters "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add $atlComponent"
 # TitanMesh Desktop builds minimp4-sys with bindgen, which loads libclang.
-Install-Packages 7zip azure-cli cmake dotnet-8.0-runtime ffmpeg gh git jq llvm make nasm ninja nsis powershell-core python312 strawberryperl webview2-runtime wixtoolset zstandard
+Install-Packages 7zip azure-cli cmake dotnet-8.0-runtime gh git jq llvm make nasm ninja nsis powershell-core python312 strawberryperl webview2-runtime wixtoolset zstandard
 Install-Packages pkgconfiglite --version=0.28 --download-checksum=2038c49d23b5ca19e2218ca89f06df18fe6d870b4c6b54c0498548ef88771f6f --download-checksum-type=sha256
 
 # Publish verified tools only after download and extraction finish. Program
@@ -93,7 +94,7 @@ if (!(Get-Command python3.exe -ErrorAction SilentlyContinue)) {
     Install-BinFile -Name python3 -Path (Join-Path $pythonRoot 'python.exe')
 }
 
-$tools = @('7z', 'az', 'bash', 'candle', 'clang-cl', 'cmake', 'curl.exe', 'dotnet', 'ffmpeg', 'ffprobe', 'gh', 'git', 'jq', 'light', 'make', 'makensis', 'msiexec', 'nasm', 'ninja', 'pkg-config', 'pwsh', 'python', 'python3', 'rustup-init', 'vswhere', 'win_bison', 'win_flex', 'zstd')
+$tools = @('7z', 'az', 'bash', 'candle', 'clang-cl', 'cmake', 'curl.exe', 'dotnet', 'gh', 'git', 'jq', 'light', 'make', 'makensis', 'msiexec', 'nasm', 'ninja', 'pkg-config', 'pwsh', 'python', 'python3', 'rustup-init', 'vswhere', 'win_bison', 'win_flex', 'zstd')
 foreach ($tool in $tools) {
     Get-Command $tool -CommandType Application -ErrorAction Stop | Select-Object Name, Source
 }
@@ -108,6 +109,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Git Bash could not run the required build tool
 if ($LASTEXITCODE -ne 0) { throw 'Strawberry Perl module check failed.' }
 $vs = & "$vsInstaller\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Visual Studio C++ tools were not detected.' }
+# Chocolatey skips an installed workload even when its package parameters change.
+$withAtl = & "$vsInstaller\vswhere.exe" -products '*' -requires $atlComponent -property installationPath
+if ($LASTEXITCODE -ne 0) { throw 'Could not query the installed Visual Studio ATL component.' }
+if ($vs -notin @($withAtl)) {
+    $install = Start-Process -FilePath "$vsInstaller\setup.exe" -WorkingDirectory $env:TEMP -Wait -PassThru -ArgumentList @(
+        'modify', '--installPath', "`"$vs`"", '--add', $atlComponent, '--quiet', '--norestart'
+    )
+    if ($install.ExitCode -in 1641, 3010) { throw 'Restart Windows and rerun provisioning to finish installing ATL.' }
+    if ($install.ExitCode -ne 0) { throw "Visual Studio ATL installation failed (exit $($install.ExitCode))." }
+}
 # Initialize MSVC in this PowerShell process so each tool can be checked directly.
 & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 if (!$env:VCToolsInstallDir) { throw "Visual Studio did not initialize VCToolsInstallDir for $vs." }
@@ -116,6 +127,8 @@ foreach ($tool in 'cl.exe', 'link.exe', 'dumpbin.exe') {
     if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Missing x64 MSVC tool: $executable" }
     Write-Host "$tool -> $executable"
 }
+$atlLib = $env:LIB -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'atls.lib') -PathType Leaf) }
+if (!$atlLib) { throw 'The x64 MSVC developer shell cannot find atls.lib on its LIB search path.' }
 
 if (!(Get-Command rc.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     throw "Windows SDK resource compiler (rc.exe) missing from the developer shell. WindowsSdkDir=$env:WindowsSdkDir"
