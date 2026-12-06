@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,10 @@ class ScheduledWorkspaceTests(unittest.TestCase):
             self.addCleanup(slot.remove_job_tree, job)
             proc = slot.launch_job(root, job, os.environ, "test")
             self.assertEqual(proc.wait(timeout=10), 0)
+            startup = job / "tmp" / "sccache-startup-123456"
+            startup.mkdir()
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(startup / "sock"))
             self.assertEqual(
                 (job / "_work/_temp/outputs").read_text(), "toolchain=stable\n"
             )

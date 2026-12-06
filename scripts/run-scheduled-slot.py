@@ -60,8 +60,8 @@ def remove_job_tree(path):
 
 
 def job_directory(root):
-    """Keep macOS shell-script and command-file paths free of installation whitespace."""
-    if sys.platform != "darwin" or not any(c.isspace() for c in str(root)):
+    """Keep macOS job paths short enough for Unix sockets and free of whitespace."""
+    if sys.platform != "darwin":
         return root / "current-job"
     parent = Path("/private/tmp") / f"openspeleo-jobs-{os.getuid()}"
     parent.mkdir(mode=0o700, exist_ok=True)
@@ -75,7 +75,8 @@ def job_directory(root):
             f"Expected a private worker directory owned by this user: {parent}"
         )
     # Distinct for every installed slot, stable across supervisor restarts.
-    return parent / hashlib.sha256(os.fsencode(root)).hexdigest()
+    # Leave room under Darwin’s Unix socket limit for tool-generated suffixes.
+    return parent / hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
 
 
 def launch_job(root, job, env, jit):
