@@ -10,6 +10,27 @@ from pathlib import Path
 
 @unittest.skipUnless(os.name == "nt", "Requires MSVC and Ninja")
 class WindowsWorkspaceTests(unittest.TestCase):
+    def test_cleanup_removes_readonly_files_in_legacy_long_workspace(self):
+        worker = runpy.run_path(
+            str(Path(__file__).resolve().parents[2] / "run-scheduled-slot.py")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "slots/1/current-job"
+            extended = Path("\\\\?\\" + str(root))
+            file = (
+                extended
+                / "cache/cargo/registry/src"
+                / ("long-crate-" * 10)
+                / ("nested-" * 15)
+                / "source.asm"
+            )
+            self.assertGreater(len(str(file)), 260)
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"test")
+            file.chmod(0o444)
+            worker["remove_job_tree"](root)
+            self.assertFalse(extended.exists())
+
     def test_build_and_measure_cache_in_scheduled_checkout(self):
         worker = runpy.run_path(
             str(Path(__file__).resolve().parents[2] / "run-scheduled-slot.py")

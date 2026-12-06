@@ -37,10 +37,19 @@ def remove_job_tree(path):
     """Reclaim an owned job tree, including read-only checkout files on Windows."""
     if path.is_symlink() or path.resolve() != path:
         raise ValueError(f"Refusing redirected cleanup directory: {path}")
+    if os.name == "nt":
+        # Use the extended-length namespace even in processes started before the
+        # long-path registry setting took effect. Keep UNC shares valid too.
+        name = str(path)
+        if not name.startswith("\\\\?\\"):
+            name = ("UNC\\" + name[2:]) if name.startswith("\\\\") else name
+            path = Path("\\\\?\\" + name)
     if not path.exists():
         return
 
     def retry_readonly(function, name, error):
+        if isinstance(error[1], FileNotFoundError):
+            return  # Another process already removed this entry.
         if os.name != "nt" or not isinstance(error[1], PermissionError):
             raise error[1]
         target = Path(name)
@@ -166,11 +175,13 @@ def run(args):
     if marker.exists():
         raise RuntimeError(f"Check for a surviving runner before clearing {marker}")
     # Migrate idle scheduled slots and clear any abandoned pre-launch data.
-    for directory in ("current-job", "_work", "persistent-cache"):
-        remove_job_tree(root / directory)
     job = job_directory(root)
-    if job != root / "current-job":
-        remove_job_tree(job)
+    cleanup = list(
+        dict.fromkeys(
+            [root / "current-job", root / "_work", root / "persistent-cache", job]
+        )
+    )
+    cleanup_error = None
     child = None
     lease = ""
     finished = ""
@@ -178,15 +189,26 @@ def run(args):
     while True:
         if child is not None and child.poll() is not None:
             print(f"{lease} exited with status {child.returncode}", flush=True)
-            remove_job_tree(job)
+            cleanup.append(job)
             marker.unlink()
             finished, child, lease = lease, None, ""
+        while cleanup:
+            try:
+                remove_job_tree(cleanup[-1])
+            except OSError as exc:
+                if str(exc) != cleanup_error:
+                    print(f"Workspace cleanup pending: {exc}", flush=True)
+                    cleanup_error = str(exc)
+                break
+            cleanup.pop()
+            cleanup_error = None
         report = {
             "slot": args.slot,
             "commit": commit,
             "active": lease,
             "finished": finished,
             "available": child is None
+            and not cleanup
             and shutil.disk_usage(job.parent).free >= 50 * 1024**3,
         }
         request = Request(
@@ -207,8 +229,8 @@ def run(args):
             time.sleep(5)
             continue
         if assignment:
-            if child is not None:
-                raise RuntimeError("Scheduler assigned work to a busy slot")
+            if not report["available"]:
+                raise RuntimeError("Scheduler assigned work to an unavailable slot")
             lease = assignment["lease"]
             with marker.open("x") as journal:
                 journal.write(lease)

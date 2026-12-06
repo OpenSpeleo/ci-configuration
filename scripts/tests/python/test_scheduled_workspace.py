@@ -128,10 +128,29 @@ class ScheduledWorkspaceTests(unittest.TestCase):
                 root=root, url="https://nas", ca="", cert="", key="", slot=1
             )
 
+            remove = slot.remove_job_tree
+            blocked = False
+            pending_report = False
+
+            def cleanup(path):
+                nonlocal blocked
+                if not blocked and (path / "_work/repo/file").exists():
+                    blocked = True
+                    raise PermissionError("file still open")
+                remove(path)
+
             def reply(request, **kwargs):
+                nonlocal pending_report
                 report = json.loads(request.data)
                 if report["finished"]:
                     self.assertEqual(report["finished"], "lease")
+                    self.assertFalse(report["available"])
+                    pending_report = True
+                    response = MagicMock()
+                    response.__enter__.return_value.status = 204
+                    return response
+                if pending_report:
+                    self.assertEqual(report["finished"], "")
                     self.assertTrue(report["available"])
                     for folder in (
                         "current-job",
@@ -164,6 +183,7 @@ class ScheduledWorkspaceTests(unittest.TestCase):
                 ),
                 patch.object(slot.time, "sleep"),
                 patch.object(slot, "urlopen", side_effect=reply),
+                patch.object(slot, "remove_job_tree", side_effect=cleanup),
                 patch.object(slot.subprocess, "Popen", side_effect=start),
                 self.assertRaises(ReportReceived),
             ):

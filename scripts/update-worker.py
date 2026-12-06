@@ -426,6 +426,9 @@ def update(hosts, *, force=False):
                 any((v[0] / "slots").glob("*/.scheduler-lease")) for v in hosts.values()
             ):
                 raise RuntimeError("A worker still owns a local job.")
+            remove_tree = runpy.run_path(str(Path(temp) / "run-scheduled-slot.py"))[
+                "remove_job_tree"
+            ]
             all_labels = [label for values in hosts.values() for label in values[3]]
             with (
                 service_update(all_labels, hosts if force else None),
@@ -437,7 +440,7 @@ def update(hosts, *, force=False):
                     old = directory.with_name(".replacing-" + owner + "-" + name)
                     directory.rename(old)
                     old_dirs.append(old)
-                    restore.callback(restore_directory, directory, old)
+                    restore.callback(restore_directory, directory, old, remove_tree)
                     if name == host:
                         directory.mkdir(mode=0o700)
                         claim = old / "enrollment-claim"
@@ -467,7 +470,7 @@ def update(hosts, *, force=False):
                 primary("PATCH", {"machine": machine, "hosts": list(hosts)})
                 restore.pop_all()
             for old in old_dirs:
-                shutil.rmtree(old)
+                remove_tree(old)
             print(f"Updated {host} ({config['slots']} slots).")
 
 
@@ -487,9 +490,9 @@ def stop_replacements(labels):
         stop_slots(labels)
 
 
-def restore_directory(directory, old):
+def restore_directory(directory, old, remove_tree):
     if directory.exists():
-        shutil.rmtree(directory)
+        remove_tree(directory)
     old.rename(directory)
 
 
