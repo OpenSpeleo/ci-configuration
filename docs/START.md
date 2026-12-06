@@ -136,12 +136,15 @@ timezone. Grant the app **Repository permissions → Actions → Read-only** and
 approve that permission on its organization installation. Failed API reads are
 visible on the dashboard.
 
-Job activity refreshes from GitHub about every 30 seconds. Connected machines
-shows each machine’s last heartbeat and the number of slots seen within the past
-30 seconds. Disconnected machines keep their last heartbeat. Worker commit links
-to the ci-configuration commit installed on each live worker. Distinct commits
-appear together during an update. Older workers show Unknown until updated.
-Completion history retains seven days, displaying the latest 25 attempts.
+Queued and running jobs refresh independently of history scans. With three
+active workflows, the scheduler polls their jobs about every six seconds.
+Machine job counts use the same runner assignments as Currently running.
+Connected machines shows each machine’s last heartbeat and the number of slots
+seen within the past 30 seconds. Disconnected machines keep their last
+heartbeat. Worker commit links to the ci-configuration commit installed on each
+live worker. Distinct commits appear together during an update. Older workers
+show Unknown until updated. Completion history retains seven days, displaying
+the latest 25 attempts.
 
 For HTTPS, point the NAS reverse proxy at the dashboard on port 8090. Private
 keys live in the scheduler state volume. Preserve that volume when upgrading so

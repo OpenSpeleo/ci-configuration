@@ -97,7 +97,7 @@ class InventoryTests(unittest.TestCase):
             self.assertIsNone(self.poll(host, slot, active=lease))
         self.assertIsNotNone(self.poll("m2", 2, finished=occupied["m2", 2]))
 
-    def test_connected_machines_count_live_slots_and_started_jobs(self):
+    def test_connected_machines_count_live_slots(self):
         _, lease = self.poll("m1")
         self.poll("m1", active=lease)
         idle = {
@@ -105,31 +105,12 @@ class InventoryTests(unittest.TestCase):
             "name": "m1",
             "workers": 2,
             "capacity": 2,
-            "jobs": 0,
             "commits": [""],
         }
         self.assertEqual(self.store.snapshot()["machines"][0], idle)
-        event = {
-            "messageType": "JobStarted",
-            "runnerRequestId": 41,
-            "runnerName": lease,
-        }
-        self.store.record(POOL, [event], None)
-        self.assertEqual(
-            self.store.snapshot()["machines"],
-            [{**idle, "jobs": 1}, {**idle, "name": "m2"}],
-        )
         self.now += 25
         self.poll("m1", active=lease)
         with patch("inventory.time.time", return_value=self.now + 6):
-            self.assertEqual(
-                self.store.snapshot()["machines"],
-                [
-                    {**idle, "last_seen": self.now, "workers": 1, "jobs": 1},
-                    {**idle, "name": "m2", "workers": 0},
-                ],
-            )
-            self.store.record(POOL, [{**event, "messageType": "JobCompleted"}], None)
             self.assertEqual(
                 self.store.snapshot()["machines"],
                 [
@@ -169,7 +150,6 @@ class InventoryTests(unittest.TestCase):
         self.store.record(POOL, [event, event], self.stats)
         v = self.store.snapshot()
         self.assertEqual(v["pools"][0]["queued"], 1)
-        self.assertEqual(v["machines"][0]["jobs"], 1)
         self.stats["totalRunningJobs"] = 0
         self.store.record(
             POOL,

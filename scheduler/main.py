@@ -223,7 +223,7 @@ async def run():
             state = store.snapshot()
             return {
                 **state,
-                **activity.snapshot(state["slots"]),
+                **activity.snapshot(state["slots"], state["machines"]),
                 "installation_settings_url": installation_settings_url,
             }
 

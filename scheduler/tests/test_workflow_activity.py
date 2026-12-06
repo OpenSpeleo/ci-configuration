@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -51,13 +52,26 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
 
         feed.request = api
         await feed.refresh(True)
-        view = feed.snapshot([{"host": "mac-1", "slot": 2, "lease": "worker-lease"}])
+        await feed.poll_live()
+        slots = [{"host": "mac-1", "slot": 2, "lease": "worker-lease"}]
+        machines = [{"name": "mac-1"}, {"name": "win-1"}]
+        view = feed.snapshot(slots, machines)
+        self.assertEqual([m["jobs"] for m in view["machines"]], [1, 0])
         self.assertEqual(len(view["queue"]), 105)
         self.assertEqual(view["active"][0]["runner"], "mac-1 / slot 2 (worker-lease)")
         self.assertTrue(view["queue"][0]["url"].endswith("/job/0"))
         self.assertEqual(
             {j["state"] for j in view["recent"]}, {"failure", "success", "skipped"}
         )
+        jobs[0] = job(0, "in_progress")
+        jobs[0]["runner_name"] = "github-hosted"
+        jobs[105] = job(105, "completed", "success")
+        # A live poll moves both jobs without a repository or history scan.
+        await feed.poll_live()
+        view = feed.snapshot(slots, machines)
+        self.assertEqual(len(view["queue"]), 104)
+        self.assertEqual(view["active"][0]["runner"], "github-hosted")
+        self.assertEqual([m["jobs"] for m in view["machines"]], [0, 0])
         run["status"] = "completed"
         jobs[:] = [job(105, "completed", "cancelled")]
         await feed.refresh(False)
@@ -74,3 +88,82 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         feed.request = denied
         await feed.refresh(False)
         self.assertIn("Actions read", feed.snapshot([])["activity_errors"]["org/repo"])
+
+    async def test_machine_counts_match_jobs_across_slots_and_released_leases(self):
+        feed = WorkflowActivity(
+            None, {"github_url": "https://github.com/org/repo"}, None
+        )
+        names = ["win-m1", "win-m2", "win-m1"]
+        slots = [
+            {
+                "host": host,
+                "slot": i,
+                "lease": f"{host}-00000000-0000-4000-8000-{i:012d}",
+            }
+            for i, host in enumerate(names, 1)
+        ]
+        jobs = [
+            {"state": "in_progress", "runner": s["lease"], "id": i, "time": "now"}
+            for i, s in enumerate(slots)
+        ]
+        feed.tracked[("org/repo", 9)] = {"live": jobs, "recent": []}
+        machines = [{"name": h} for h in ("mac", "win-m1", "win-m2")]
+        # GitHub's third job is still running in its snapshot after the lease cleared.
+        view = feed.snapshot(slots[:2], machines)
+        self.assertEqual([m["jobs"] for m in view["machines"]], [0, 2, 1])
+        self.assertEqual(len(view["active"]), 3)
+
+    async def test_job_assignment_refreshes_while_history_is_loading(self):
+        feed = WorkflowActivity(
+            None, {"github_url": "https://github.com/org/repo"}, None
+        )
+        feed.installation_token = AsyncMock(return_value="token")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        history_started, release_history = asyncio.Event(), asyncio.Event()
+        status = "queued"
+
+        async def api(method, url, auth, params):
+            if url.path.endswith("/runs"):
+                runs = [
+                    {"id": i, "status": s, "created_at": now, "updated_at": now}
+                    for i, s in [(1, "in_progress"), (2, "completed")]
+                ]
+                return {
+                    "workflow_runs": [
+                        r
+                        for r in runs
+                        if r["status"] == params.get("status", r["status"])
+                    ]
+                }
+            if url.path.endswith("/2/jobs"):
+                history_started.set()
+                await release_history.wait()
+                return {"jobs": []}
+            return {
+                "jobs": [
+                    {
+                        "id": 7,
+                        "name": "compile",
+                        "status": status,
+                        "html_url": "https://github.com/org/repo/actions/runs/1/job/7",
+                        "runner_name": "lease",
+                    }
+                ]
+            }
+
+        feed.request = api
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(feed.refresh(True))
+            try:
+                await asyncio.wait_for(history_started.wait(), 2)
+                await feed.poll_live()
+                self.assertEqual([j["id"] for j in feed.snapshot([])["queue"]], [7])
+                status = "in_progress"
+                await feed.poll_live()
+                view = feed.snapshot(
+                    [{"lease": "lease", "host": "win", "slot": 1}], [{"name": "win"}]
+                )
+                self.assertEqual(view["queue"], [])
+                self.assertEqual(view["machines"][0]["jobs"], 1)
+            finally:
+                release_history.set()

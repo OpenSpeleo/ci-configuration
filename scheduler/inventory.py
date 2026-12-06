@@ -435,9 +435,7 @@ class Inventory:
             slots.append(slot)
         machines = self.db.execute(
             """SELECT s.host AS name, sum(s.seen>=:cutoff) AS workers, h.slots AS capacity, max(s.seen) AS last_seen,
-                      coalesce(group_concat(DISTINCT CASE WHEN s.seen>=:cutoff THEN s.worker_commit END), group_concat(DISTINCT s.worker_commit)) AS commits,
-                      sum(s.seen>=:cutoff AND EXISTS(SELECT 1 FROM jobs j WHERE j.pool=s.pool
-                                 AND j.runner=s.lease AND j.phase=2 AND s.lease<>'')) AS jobs
+                      coalesce(group_concat(DISTINCT CASE WHEN s.seen>=:cutoff THEN s.worker_commit END), group_concat(DISTINCT s.worker_commit)) AS commits
                FROM current_slots s JOIN configured_hosts h ON s.host=h.host
                WHERE s.seen>0
                GROUP BY s.host,h.slots ORDER BY s.host""",

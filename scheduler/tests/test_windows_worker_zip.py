@@ -144,7 +144,6 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                             "name": host,
                             "capacity": 2,
                             "workers": 2,
-                            "jobs": 0,
                             "commits": ["c" * 40],
                         }
                     ],
