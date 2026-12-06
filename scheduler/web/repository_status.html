@@ -1,0 +1,8 @@
+<p>{{ organization or 'Verifying installation' }}{% if group_id %} · {{ group_name }} (group {{ group_id }}){% endif %}</p>
+{% if error %}<section role="alert"><strong>{{ error }}</strong><p>Showing the last verified selection.</p></section>{% endif %}
+{% if verified %}<p>Last verified {{ verified }} · <a href="/repositories">Refresh view</a></p>{% endif %}
+{% if app_permissions_url %}<a href="{{ app_permissions_url }}">App permissions</a>{% endif %}
+{% if installation_settings_url %}<a href="{{ installation_settings_url }}">Installation approval</a>{% endif %}
+<section><h2>Enabled repositories</h2>
+<ul>{% for r in repositories if r.effective or r.pending %}<li><strong>{{ r.full_name }}</strong> · {{ 'GitHub access confirmed' if r.effective else 'Access unconfirmed' }}{% if r.reason %} · {{ r.reason }}{% endif %}{% if r.pending %} · {{ 'Addition' if r.desired else 'Removal' }} pending{% endif %}{% if not r.pending and r.desired is not none and r.desired != r.effective %} · Changed on GitHub{% endif %}{% if r.effective %} <a href="/repositories/{{ r.id }}/remove">Remove…</a>{% endif %}</li>{% else %}<li>No confirmed repositories</li>{% endfor %}</ul>
+</section>

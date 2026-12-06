@@ -2,9 +2,9 @@
 
 Windows x64 and Apple Silicon CI use the native archives from
 [FalconDev's runner releases](https://github.com/falcondev-oss/github-actions-runner/releases).
-The runner reads `CUSTOM_ACTIONS_RESULTS_URL` from its service environment.
-Windows releases use the same workers. macOS releases use GitHub-hosted workers
-because DMG creation automates Finder.
+The runner reads `CUSTOM_ACTIONS_RESULTS_URL` from its service environment. Each
+product qualifies its packaging workflow under the actual service identity. Some
+macOS DMG tools use Finder in an interactive session.
 
 ## NAS deployment
 
@@ -24,13 +24,10 @@ docker compose up -d
 curl --fail "http://$(docker compose port cache-server 3000)/health"
 ```
 
-Use the same complete cache URL, including its trailing slash, in three places:
-
-| Location                                        | Variable                                                                            |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Cache Compose deployment                        | `CACHE_BASE_URL` (defaults in the template to `http://${CACHE_BIND_ADDRESS}:5000/`) |
-| Native runner provisioning shell                | `CUSTOM_ACTIONS_RESULTS_URL`                                                        |
-| Consuming GitHub repository’s Actions variables | `CI_CACHE_RESULTS_URL`                                                              |
+Use the same complete cache URL, including its trailing slash, for the cache
+server's `CACHE_BASE_URL` and the scheduler's worker cache URL. Provisioning
+sets `CUSTOM_ACTIONS_RESULTS_URL` on the native runner. Products select their
+cache transport using `runner.environment`.
 
 Keep real addresses in deployment configuration. Existing installations using
 the same endpoint can keep their private Compose and runner environment files.
@@ -57,15 +54,19 @@ repository checkout and provision the host tools:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-runner.ps1
 ```
 
-The script provisions every Windows worker for builds, tests, packaging, and
-signing. It includes Azure CLI, NSIS, and WiX and sets the machine PATH used by
-the runner service. It allows outbound connections to `192.168.0.0/16` on all
-Windows Firewall profiles. It grants Network Service the **Create symbolic
-links** right so Bun can create `bunx.exe`. The CI actions install their pinned
-Rust and frontend tools under the account running each job. Restart the idle
-runner service after setup, then run **Qualify self-hosted workers** for
-Windows. For scheduler-managed slots, follow
-[the cutover procedure](SCHEDULER.md#cutover-and-rollback).
+Drain jobs before provisioning. The script installs the MSVC/Windows SDK and
+LLVM toolchains, test media and parser tools, Azure CLI, WebView2, NSIS and WiX.
+It publishes the tools and a checksum-verified `rustup-init.exe` on the machine
+PATH. Each job installs its own Rust toolchain and Cargo proxies. Windows
+Firewall permits outbound connections to the CI LAN.
+
+The script grants **Create symbolic links** to the configured S4U task user and
+Network Service. It reads the account from existing worker tasks or uses the
+provisioning account on a fresh host. Supply `-ScheduledUser 'DOMAIN\ci'` if the
+new tasks will use a different account. Restart the idle tasks so their limited
+startup tokens see the new right and PATH. Verify symlink creation, tool paths,
+compilation and packaging in a real scheduled job on each host.
+[Scheduled worker installation and updates](START.md)
 
 ## Optional Windows base VM
 
@@ -107,6 +108,14 @@ For macOS hosts, activate the `github-runner` profile from the macOS Nix
 checkout with `make setup` and `make install PROFILE=github-runner`. Follow that
 profile's instructions for Xcode and its license. Open a fresh shell as the CI
 account before installing slots.
+
+Scheduled workers enroll through the [scheduler dashboard](START.md). Their job
+files, Rust and Python toolchains, package caches and Azure CLI state live under
+the disposable slot tree. Preserve the slot-specific sccache port. The worker
+advertises capacity after cleanup when the job volume has at least 50 GiB free.
+Measure the workload's actual requirement before occupying both slots on a host.
+
+### Legacy permanent service setup
 
 Use a dedicated CI account and a separate installation per registration. Provide
 100–200 GiB scratch capacity per concurrent build and at least 50 GiB free
@@ -227,9 +236,7 @@ The service starts automatically when this macOS account logs in.
 
 ## Routing and outage qualification
 
-Set the product repository variable `CI_CACHE_RESULTS_URL` to the deployed
-`CACHE_BASE_URL` as described in [NAS deployment](#nas-deployment). Set both
-repository variables `CI_WINDOWS_USE_GITHUB_HOSTED` and
+Set both repository variables `CI_WINDOWS_USE_GITHUB_HOSTED` and
 `CI_MACOS_USE_GITHUB_HOSTED` to `true` during rollout. After provisioning,
 qualify one worker per platform, then set that platform's override to `false`.
 Queueing is deliberate; an override affects newly evaluated jobs. Cancel queued
@@ -249,3 +256,41 @@ Verify cache saves and second-run restores through server metrics and sccache
 statistics. During a NAS outage, use the platform's hosted override for jobs
 that publish artifacts and rerun those jobs. Test sibling workers concurrently
 and verify cleanup isolation.
+
+## Measure two simultaneous jobs
+
+Start the host sampler as the CI user before dispatch. Keep it running until
+both listeners finish their cache and artifact post-actions and both slot trees
+have been reclaimed. Keep the output outside all job trees. On the Mac, set
+`worker_name` to the enrolled machine name and run:
+
+```sh
+python3 scripts/measure-worker-capacity.py \
+  --slots "$HOME/Library/Application Support/OpenSpeleo/scheduler/$worker_name/slots" \
+  --output "$HOME/worker-capacity.jsonl"
+```
+
+On Windows, set `$WorkerName` to the enrolled machine name and run in
+PowerShell:
+
+```powershell
+python scripts/measure-worker-capacity.py --slots "$env:LOCALAPPDATA\OpenSpeleo\scheduler\$WorkerName\slots" --output "$env:TEMP\worker-capacity.jsonl"
+```
+
+Ctrl+C ends sampling. Use `--duration-seconds` for a bounded recording. Every
+two seconds the sampler records UTC, GitHub runner names from active slot
+leases, available physical memory and free bytes on the disposable job
+filesystem. It reads volume and OS counters without walking either checkout. The
+summary gives the lowest observed headroom and largest observed disk increase
+above the starting baseline. macOS available memory counts free and inactive
+pages. Windows reports available physical memory. Use a quiet host and keep both
+overlapping runner names in the record. Peaks between samples can be missed.
+
+For each job, align the samples with GitHub's UTC step boundaries, including SDK
+archiving, upload and cache post-actions. Retain this timeline, the completed
+job links and the sampler output together.
+
+```sh
+gh api "repos/$repo/actions/jobs/$job_id" \
+  --jq '{html_url,runner_name,started_at,completed_at,steps:[.steps[]|{name,started_at,completed_at,conclusion}]}'
+```

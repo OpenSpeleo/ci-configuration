@@ -16,14 +16,6 @@ from worker_identity import WorkerIdentity, publish
 from yarl import URL
 
 logger = logging.getLogger(__name__)
-ORGANIZATION = "OpenSpeleo"
-PLACEMENT_REPOSITORY = "OpenSpeleo/TitanMesh-StrataCore"
-HOSTS = {
-    "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
-    "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
-    "windows-2": {"pool": "ospl-windows-x64", "slots": 2},
-}
-REGISTER = "https://github.com/organizations/OpenSpeleo/settings/apps/new"
 
 
 class GitHubSetup:
@@ -37,14 +29,6 @@ class GitHubSetup:
         self.hosts = {}
         if self.config_path.is_file():
             cfg = json.loads(self.config_path.read_bytes())
-            previous = {
-                "mac-1": {"pool": "ospl-macos-arm64", "slots": 2},
-                "mac-2": {"pool": "ospl-macos-arm64", "slots": 2},
-                "windows-1": {"pool": "ospl-windows-x64", "slots": 2},
-            }
-            if cfg["hosts"] == previous:
-                cfg["hosts"] = HOSTS
-                publish(self.config_path, json.dumps(cfg).encode())
             self.hosts = cfg["hosts"]
         self.app = (
             json.loads(self.app_path.read_bytes()) if self.app_path.exists() else None
@@ -60,12 +44,12 @@ class GitHubSetup:
             "app_permissions_url": str(
                 URL("https://github.com")
                 / "organizations"
-                / ORGANIZATION
+                / self.app["organization"]
                 / "settings/apps"
                 / URL(self.app["html_url"]).name
                 / "permissions"
             )
-            if self.app
+            if self.app and self.app.get("organization")
             else None,
             "install_url": self.app["html_url"] + "/installations/new"
             if self.app
@@ -92,6 +76,11 @@ class GitHubSetup:
         if request.headers.get("X-Forwarded-Proto") == "https":
             origin = origin.with_scheme("https")
         form = await request.post()
+        organization = str(form.get("organization", "")).strip()
+        if not re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", organization
+        ):
+            raise web.HTTPBadRequest(text="Enter the GitHub organization login")
         hostname = str(form.get("worker_host") or origin.host).strip()
         try:
             ip_address(hostname)
@@ -109,9 +98,10 @@ class GitHubSetup:
             request["dashboard_session"],
             time.monotonic() + 3600,
             hostname,
+            organization,
         )
         manifest = {
-            "name": "OpenSpeleo CI " + secrets.token_hex(3),
+            "name": "Native CI " + secrets.token_hex(3),
             "url": "https://github.com/OpenSpeleo/ci-configuration",
             "public": False,
             "redirect_url": str(origin / "setup/github/callback"),
@@ -124,12 +114,19 @@ class GitHubSetup:
                 "actions": "read",
                 "administration": "write",
                 "metadata": "read",
+                "organization_self_hosted_runners": "write",
             },
         }
         return request.app[RENDER](
             "register.html",
             {
-                "action": str(URL(REGISTER).with_query(state=token)),
+                "action": str(
+                    (
+                        URL("https://github.com/organizations")
+                        / organization
+                        / "settings/apps/new"
+                    ).with_query(state=token)
+                ),
                 "manifest": json.dumps(manifest),
             },
         )
@@ -160,12 +157,21 @@ class GitHubSetup:
                         text="GitHub declined the registration code. Start again."
                     )
                 app = await response.json()
-            if app["owner"]["login"].lower() != "openspeleo" or URL(
-                app["html_url"]
-            ).origin() != URL("https://github.com"):
-                raise web.HTTPForbidden(text="Expected an OpenSpeleo GitHub App")
+            if (
+                app["owner"]["type"] != "Organization"
+                or app["owner"]["login"].casefold() != pending[4].casefold()
+                or URL(app["html_url"]).origin() != URL("https://github.com")
+            ):
+                raise web.HTTPForbidden(
+                    text="GitHub returned an App owned by a different organization"
+                )
             saved = {k: app[k] for k in ("client_id", "pem", "html_url")}
-            saved["worker_host"] = pending[3]
+            saved.update(
+                worker_host=pending[3],
+                organization=app["owner"]["login"],
+                organization_id=app["owner"]["id"],
+                app_id=app["id"],
+            )
             publish(self.app_path, json.dumps(saved).encode())
             self.app = saved
             self.pending = None
@@ -183,8 +189,26 @@ class GitHubSetup:
             self.app["pem"],
             algorithm="RS256",
         )
+        # An interrupted pre-upgrade registration saved only the App identity.
+        if not self.app.get("organization"):
+            async with self.http.get(
+                "https://api.github.com/app",
+                headers={"Authorization": "Bearer " + token},
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    return
+                metadata = await response.json()
+            if metadata["owner"]["type"] != "Organization":
+                return
+            self.app.update(
+                organization=metadata["owner"]["login"],
+                organization_id=metadata["owner"]["id"],
+                app_id=metadata["id"],
+            )
+            publish(self.app_path, json.dumps(self.app).encode())
         async with self.http.get(
-            f"https://api.github.com/orgs/{ORGANIZATION}/installation",
+            f"https://api.github.com/orgs/{self.app['organization']}/installation",
             headers={"Authorization": "Bearer " + token},
             allow_redirects=False,
         ) as response:
@@ -196,8 +220,20 @@ class GitHubSetup:
                     )
                 return
             installation = await response.json()
+        account = installation["account"]
+        if (
+            account["type"] != "Organization"
+            or account["id"] != self.app["organization_id"]
+            or installation["app_id"] != self.app["app_id"]
+            or installation.get("suspended_at")
+        ):
+            logger.warning(
+                "GitHub installation is suspended or does not match the registered organization and App"
+            )
+            return
         cfg = {
-            "github_url": "https://github.com/" + PLACEMENT_REPOSITORY,
+            "github_url": "https://github.com/" + account["login"],
+            "organization_id": account["id"],
             "app_client_id": self.app["client_id"],
             "app_installation_id": int(installation["id"]),
             "hosts": {},

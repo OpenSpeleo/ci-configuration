@@ -1,6 +1,7 @@
 #Requires -RunAsAdministrator
 #Requires -Version 5.1
 # Provision a native x64 Windows runner before starting its service.
+param([string]$ScheduledUser)
 
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -28,15 +29,55 @@ function Install-Packages {
 Install-Packages visualstudio2022buildtools
 Install-Packages visualstudio2022-workload-vctools --package-parameters '--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100'
 # TitanMesh Desktop builds minimp4-sys with bindgen, which loads libclang.
-Install-Packages azure-cli cmake git llvm make ninja nsis powershell-core python312 strawberryperl wixtoolset zstandard
+Install-Packages 7zip azure-cli cmake dotnet-8.0-runtime ffmpeg gh git jq llvm make nasm ninja nsis powershell-core python312 strawberryperl webview2-runtime wixtoolset zstandard
+Install-Packages pkgconfiglite --version=0.28 --download-checksum=2038c49d23b5ca19e2218ca89f06df18fe6d870b4c6b54c0498548ef88771f6f --download-checksum-type=sha256
 
-# Use the machine environment: the CI service normally runs as Network Service.
+# Publish verified tools only after download and extraction finish. Program
+# Files keeps these bootstrap inputs read-only for limited scheduled users.
+$nativeTools = Join-Path $env:ProgramFiles 'OpenSpeleo\BuildTools'
+New-Item -Type Directory -Force -Path $nativeTools | Out-Null
+function Get-VerifiedTool([string]$Url, [string]$Sha256, [string]$Destination) {
+    if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+        if ((Get-FileHash $Destination -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "Installed file failed SHA-256 verification: $Destination"
+        }
+        return
+    }
+    $pending = Join-Path $nativeTools ([guid]::NewGuid().ToString())
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $pending
+        if ((Get-FileHash $pending -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "Download failed SHA-256 verification: $Url"
+        }
+        Move-Item -LiteralPath $pending -Destination $Destination
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
+    }
+}
+$rustup = Join-Path $nativeTools 'rustup-1.29.3'
+New-Item -Type Directory -Force -Path $rustup | Out-Null
+Get-VerifiedTool 'https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe' '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db' (Join-Path $rustup 'rustup-init.exe')
+$winFlex = Join-Path $nativeTools 'winflexbison-2.5.25'
+if (!(Test-Path -LiteralPath $winFlex -PathType Container)) {
+    $archive = "$winFlex.zip"
+    Get-VerifiedTool 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip' '8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135' $archive
+    $staging = Join-Path $nativeTools ([guid]::NewGuid().ToString())
+    try {
+        Expand-Archive -LiteralPath $archive -DestinationPath $staging
+        Move-Item -LiteralPath $staging -Destination $winFlex
+    } finally {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    }
+}
+
+# Publish tool paths for startup tasks and legacy services.
 $gitRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\GitForWindows').InstallPath
 $pythonRoot = (Get-Item 'HKLM:\SOFTWARE\Python\PythonCore\3.12\InstallPath').GetValue('')
 $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
 $requiredPaths = @(
     "$gitRoot\bin", "$gitRoot\cmd", "$chocoRoot\bin", $vsInstaller, $pythonRoot,
-    "$env:ProgramFiles\CMake\bin", "$env:ProgramFiles\LLVM\bin",
+    $winFlex, $rustup, "$env:ProgramFiles\7-Zip", "$env:ProgramFiles\NASM",
+    "$env:ProgramFiles\CMake\bin", "$env:ProgramFiles\dotnet", "$env:ProgramFiles\LLVM\bin",
     "$env:ProgramFiles\PowerShell\7", "${env:ProgramFiles(x86)}\NSIS"
 )
 $wixRoot = [Environment]::GetEnvironmentVariable('WIX', 'Machine')
@@ -52,9 +93,14 @@ if (!(Get-Command python3.exe -ErrorAction SilentlyContinue)) {
     Install-BinFile -Name python3 -Path (Join-Path $pythonRoot 'python.exe')
 }
 
-$tools = @('az', 'bash', 'candle', 'cmake', 'curl.exe', 'git', 'light', 'make', 'makensis', 'ninja', 'pwsh', 'python3', 'vswhere', 'zstd')
+$tools = @('7z', 'az', 'bash', 'candle', 'clang-cl', 'cmake', 'curl.exe', 'dotnet', 'ffmpeg', 'ffprobe', 'gh', 'git', 'jq', 'light', 'make', 'makensis', 'msiexec', 'nasm', 'ninja', 'pkg-config', 'pwsh', 'python', 'python3', 'rustup-init', 'vswhere', 'win_bison', 'win_flex', 'zstd')
 foreach ($tool in $tools) {
     Get-Command $tool -CommandType Application -ErrorAction Stop | Select-Object Name, Source
+}
+# The pinned ArtifactSigning module checks the .NET 8 runtime specifically.
+$runtimes = & dotnet --list-runtimes
+if ($LASTEXITCODE -ne 0 -or !($runtimes -match '^Microsoft\.NETCore\.App 8\.')) {
+    throw 'Artifact Signing requires the x64 Microsoft.NETCore.App 8 runtime.'
 }
 & "$gitRoot\bin\bash.exe" -ec 'git --version; make --version; echo import tomllib | python3 -; cmake --version; ninja --version; zstd --version'
 if ($LASTEXITCODE -ne 0) { throw 'Git Bash could not run the required build tools.' }
@@ -65,7 +111,7 @@ if (!$vs) { throw 'Visual Studio C++ tools were not detected.' }
 # Initialize MSVC in this PowerShell process so each tool can be checked directly.
 & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 if (!$env:VCToolsInstallDir) { throw "Visual Studio did not initialize VCToolsInstallDir for $vs." }
-foreach ($tool in 'cl.exe', 'link.exe') {
+foreach ($tool in 'cl.exe', 'link.exe', 'dumpbin.exe') {
     $executable = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64\$tool"
     if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Missing x64 MSVC tool: $executable" }
     Write-Host "$tool -> $executable"
@@ -98,7 +144,23 @@ if (Get-NetFirewallRule -Name $lanRule.Name -PolicyStore PersistentStore -ErrorA
     New-NetFirewallRule @lanRule -DisplayName 'OpenSpeleo runner outbound to 192.168.0.0/16' | Out-Null
 }
 
-# Bun creates bunx.exe as a symbolic link while running as Network Service.
+# Preserve existing assignments. The startup task uses the CI user's limited
+# S4U token. Older permanent services use Network Service.
+$sidType = [System.Security.Principal.SecurityIdentifier]
+if (!$ScheduledUser) {
+    $users = @(Get-ScheduledTask -TaskName 'org.openspeleo.scheduler.*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Principal.LogonType -eq 'S4U' } |
+        ForEach-Object { $_.Principal.UserId } | Sort-Object -Unique)
+    if ($users.Count -gt 1) { throw 'Specify -ScheduledUser for this worker installation.' }
+    if ($users.Count -eq 1) { $ScheduledUser = $users[0] }
+    else { $ScheduledUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name }
+}
+$workerSid = if ($ScheduledUser -match '^S-\d-') {
+    ($ScheduledUser -as [System.Security.Principal.SecurityIdentifier]).Value
+} else {
+    ([System.Security.Principal.NTAccount]$ScheduledUser).Translate($sidType).Value
+}
+if (!$workerSid) { throw "Unable to resolve scheduled account $ScheduledUser." }
 $policyDir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 try {
     $policy = Join-Path $policyDir.FullName 'rights.inf'
@@ -107,16 +169,16 @@ try {
     $assignment = Select-String -LiteralPath $policy -Pattern '^\s*SeCreateSymbolicLinkPrivilege\s*=\s*(.*)$'
     if (!$assignment) { throw 'Could not read the current Create symbolic links assignment.' }
     $accounts = @($assignment.Matches[0].Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    $networkService = '*S-1-5-20'
-    if ($networkService -notin $accounts) {
-        $accounts += $networkService
+    $missing = @('*S-1-5-20', "*$workerSid" | Where-Object { $_ -notin $accounts })
+    if ($missing.Count) {
+        $accounts += $missing
         @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
           '[Privilege Rights]', "SeCreateSymbolicLinkPrivilege = $($accounts -join ',')") |
             Set-Content -LiteralPath $policy -Encoding Unicode
         secedit.exe /configure /db (Join-Path $policyDir.FullName 'rights.sdb') /cfg $policy /areas USER_RIGHTS /quiet
-        if ($LASTEXITCODE -ne 0) { throw "Could not grant Create symbolic links to Network Service (secedit exit $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "Could not grant Create symbolic links (secedit exit $LASTEXITCODE)." }
     }
 } finally {
     Remove-Item -LiteralPath $policyDir.FullName -Recurse -Force
 }
-Write-Host 'Host tools are ready. Restart the idle runner service to apply its PATH and symbolic-link permission.'
+Write-Host 'Host tools are ready. Restart idle worker tasks to apply the new PATH and user right.'

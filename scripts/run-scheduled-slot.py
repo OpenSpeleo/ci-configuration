@@ -113,11 +113,15 @@ def launch_job(root, job, env, jit):
             "AGENT_TOOLSDIRECTORY": cache / "tools",
             "XDG_CACHE_HOME": cache,
             "CARGO_HOME": cache / "cargo",
+            "RUSTUP_HOME": cache / "rustup",
             "UV_CACHE_DIR": cache / "uv",
+            "UV_PYTHON_INSTALL_DIR": cache / "uv-python",
+            "UV_PYTHON_BIN_DIR": cache / "uv-bin",
             "PIP_CACHE_DIR": cache / "pip",
             "BUN_INSTALL_CACHE_DIR": cache / "bun",
             "npm_config_cache": cache / "npm",
             "PREK_HOME": cache / "prek",
+            "AZURE_CONFIG_DIR": job / "azure",
             "TMP": temp,
             "TEMP": temp,
             "TMPDIR": temp,
@@ -129,7 +133,13 @@ def launch_job(root, job, env, jit):
         )
         # Persistent runners clean their shared checkout with hooks. Scheduled jobs
         # own this entire tree and reclaim it only after the listener exits.
-        child_env = env.copy()
+        # Windows treats names case-insensitively. Popen can receive mixed-case
+        # names from a slot's .env in addition to Python's uppercase os.environ.
+        child_env = (
+            {key.upper(): value for key, value in env.items()}
+            if os.name == "nt"
+            else env.copy()
+        )
         for phase in ("STARTED", "COMPLETED"):
             key = f"ACTIONS_RUNNER_HOOK_JOB_{phase}"
             if Path(child_env.get(key, "")).name in (
@@ -168,7 +178,7 @@ def run(args):
     for line in (root / ".env").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             key, value = line.split("=", 1)
-            env[key] = value
+            env[key.upper() if os.name == "nt" else key] = value
     if Path(env["CI_RUNNER_ROOT"]).resolve() != root:
         raise ValueError("Slot environment belongs to another root")
     marker = root / ".scheduler-lease"

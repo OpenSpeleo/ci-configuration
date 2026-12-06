@@ -38,10 +38,20 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             self.addAsyncCleanup(ui.close)
             self.assertEqual((await ui.post("/setup/workers/mac-1")).status, 401)
             await ui.post("/login", data={"username": "admin", "password": "test"})
-            page = await ui.post("/setup/github", data={"worker_host": "nas.example"})
-            self.assertIn(
-                "organizations/OpenSpeleo/settings/apps/new", await page.text()
+            self.assertEqual(
+                (
+                    await ui.post("/setup/github", data={"organization": "wrong/path"})
+                ).status,
+                400,
             )
+            page = await ui.post(
+                "/setup/github",
+                data={"worker_host": "nas.example", "organization": "Test-Fleet"},
+            )
+            self.assertIn(
+                "organizations/Test-Fleet/settings/apps/new", await page.text()
+            )
+            self.assertIn("organization_self_hosted_runners", await page.text())
             callback = "/setup/github/callback"
             self.assertEqual((await ui.get(callback + "?state=wrong")).status, 403)
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -52,7 +62,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                     serialization.PrivateFormat.PKCS8,
                     serialization.NoEncryption(),
                 ).decode(),
-                "owner": {"login": "OpenSpeleo"},
+                "id": 45,
+                "owner": {"login": "Test-Fleet", "id": 99, "type": "Organization"},
                 "html_url": "https://github.com/apps/test-scheduler",
             }
             api.post.return_value = reply(201, app)
@@ -67,12 +78,14 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             recovered = GitHubSetup(root, api)
             self.assertEqual(
                 recovered.status()["app_permissions_url"],
-                "https://github.com/organizations/OpenSpeleo/settings/apps/test-scheduler/permissions",
+                "https://github.com/organizations/Test-Fleet/settings/apps/test-scheduler/permissions",
             )
             api.get.return_value = reply(404, {})
             await recovered.discover()
             self.assertFalse(recovered.config_path.exists())
-            api.get.return_value = reply(200, {"id": 123})
+            api.get.return_value = reply(
+                200, {"id": 123, "app_id": 45, "account": app["owner"]}
+            )
             await recovered.discover()
             self.assertEqual(
                 json.loads(recovered.config_path.read_bytes())["app_installation_id"],
@@ -107,7 +120,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(restarted.db.close)
             self.assertNotIn("retired", restarted.hosts)
 
-    def test_upgrade_managed_inventory_preserves_registration(self):
+    def test_reopening_managed_inventory_preserves_configured_host_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             config = {
@@ -124,13 +137,13 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             Inventory(database, config["hosts"]).db.close()
             setup = GitHubSetup(root, None)
             saved = json.loads(path.read_bytes())
-            self.assertEqual(saved["app_installation_id"], 123)
+            self.assertEqual(saved, config)
             inventory = Inventory(database, saved["hosts"])
             self.addCleanup(inventory.db.close)
             expected = {
                 "mac-1": "ospl-macos-arm64",
                 "windows-1": "ospl-windows-x64",
-                "windows-2": "ospl-windows-x64",
+                "mac-2": "ospl-macos-arm64",
             }
             self.assertEqual(set(setup.status()["host_names"]), set(expected))
             self.assertEqual(
@@ -140,7 +153,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 ],
                 [
                     (host, slot, pool)
-                    for host, pool in expected.items()
+                    for host, pool in sorted(expected.items())
                     for slot in (1, 2)
                 ],
             )

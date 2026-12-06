@@ -18,11 +18,13 @@ OPEN_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
 class WorkflowActivity(GitHubInstallation):
     def __init__(self, http, config, key):
         super().__init__(http, config, key)
+        self.organization = None
         self.repositories = {}
         self.errors = {}
         self.loading = True
         self.auth = ""
         self.token_until = 0
+        self.retry_at = 0
         self.tracked = {}
         self.live_errors = {}
         self.wake = asyncio.Event()
@@ -32,6 +34,8 @@ class WorkflowActivity(GitHubInstallation):
     async def pages(self, url, field, **params):
         page = 1
         while True:
+            if self.retry_at > time.monotonic():
+                raise RequestFailed(429, int(self.retry_at - time.monotonic()) + 1)
             response = await self.request(
                 "GET", url, self.auth, params={**params, "per_page": 100, "page": page}
             )
@@ -56,6 +60,8 @@ class WorkflowActivity(GitHubInstallation):
                 "url": job["html_url"],
                 "repo": repo,
                 "runner": job.get("runner_name") or "",
+                "group": job.get("runner_group_name") or "",
+                "group_id": job.get("runner_group_id"),
                 "pool": ", ".join(job.get("labels", [])),
                 "state": job.get("conclusion") or status,
                 "time": job.get("completed_at") or job.get("started_at") or created_at,
@@ -82,7 +88,7 @@ class WorkflowActivity(GitHubInstallation):
             except FAILURES as exc:
                 if self.tracked.get(key) is entry:
                     self.live_errors[key] = self.error(exc)
-                    entry["retry_at"] = time.monotonic() + 60
+                    entry["retry_at"] = max(time.monotonic() + 60, self.retry_at)
                 return
             if self.tracked.get(key) is entry:
                 entry.update(live=live, recent=recent)
@@ -190,7 +196,13 @@ class WorkflowActivity(GitHubInstallation):
         if time.monotonic() >= self.token_until:
             self.auth = "Bearer " + await self.installation_token()
             self.token_until = time.monotonic() + 3000
-        parts = self.target_parts()
+        if self.organization:
+            login = self.organization()
+            if not login:
+                return
+            parts = [login]
+        else:
+            parts = self.target_parts()
         if len(parts) == 2:
             repos = ["/".join(parts)]
         else:
@@ -217,6 +229,9 @@ class WorkflowActivity(GitHubInstallation):
         self.loading = False
 
     def error(self, exc):
+        if isinstance(exc, RequestFailed) and exc.retry_after:
+            self.retry_at = max(self.retry_at, time.monotonic() + exc.retry_after)
+            return f"GitHub rate limit. Retry in {exc.retry_after} seconds."
         if isinstance(exc, RequestFailed) and exc.status == 401:
             self.token_until = 0
         if isinstance(exc, RequestFailed) and exc.status == 403:
@@ -235,7 +250,9 @@ class WorkflowActivity(GitHubInstallation):
                 self.errors = {"GitHub": self.error(exc)}
                 self.loading = False
             interval = max(8, 5 * len(self.repositories))
-            await asyncio.sleep(60 if self.errors else interval)
+            await asyncio.sleep(
+                max(60 if self.errors else interval, self.retry_at - time.monotonic())
+            )
 
     async def listen(self):
         async with asyncio.TaskGroup() as tasks:

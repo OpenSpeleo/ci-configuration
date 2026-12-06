@@ -8,6 +8,14 @@ from workflow_activity import WorkflowActivity
 
 
 class ActivityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rate_limit_defers_new_job_requests(self):
+        feed = WorkflowActivity(None, {"github_url": "https://github.com/org"}, None)
+        feed.request = AsyncMock()
+        self.assertIn("120", feed.error(RequestFailed(429, 120)))
+        with self.assertRaises(RequestFailed):
+            await feed.read_jobs("org/repo", 42, "")
+        feed.request.assert_not_awaited()
+
     async def test_github_jobs_paginate_and_preserve_outcomes_and_assignment(self):
         feed = WorkflowActivity(None, {"github_url": "https://github.com/org"}, None)
         feed.installation_token = AsyncMock(return_value="token")

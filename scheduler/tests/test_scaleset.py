@@ -53,10 +53,17 @@ class ScaleSetTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(token, "Bearer admin")
             if path.endswith("/runnerscalesets"):
                 if r.method == "GET":
-                    self.assertEqual(r.query["runnerGroupId"], "1")
+                    self.assertEqual(r.query["runnerGroupId"], "71")
                     return web.json_response({"value": []})
                 self.assertTrue((await r.json())["RunnerSetting"]["disableUpdate"])
-                return web.json_response({"id": 2})
+                return web.json_response(
+                    {
+                        "id": 2,
+                        "name": "ospl-macos-arm64",
+                        "runnerGroupId": 71,
+                        "labels": [{"name": "ospl-macos-arm64"}],
+                    }
+                )
             if path.endswith("/sessions") or r.method == "PATCH":
                 return web.json_response(
                     {
@@ -98,7 +105,7 @@ class ScaleSetTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_route("*", "/{tail:.*}", api)
         async with TestServer(app) as server, ClientSession() as http:
             with patch("scaleset.API", server.make_url("/")):
-                pool = ScaleSet(http, cfg, key, "ospl-macos-arm64")
+                pool = ScaleSet(http, cfg, key, "ospl-macos-arm64", 71)
                 self.assertEqual(await pool.open(), stats)
                 task = asyncio.create_task(
                     pool.consume(lambda: 2, lambda *args: events.append(args))
@@ -113,3 +120,166 @@ class ScaleSetTests(unittest.IsolatedAsyncioTestCase):
                     ("PATCH", "/tenant/_apis/runtime/runnerscalesets/2/sessions/s1"),
                     calls,
                 )
+
+    async def test_discovers_renamed_legacy_default_and_rejects_ambiguous_group(self):
+        from unittest.mock import AsyncMock
+
+        config = {"github_url": "https://github.com/Example/old-repo"}
+        client = ScaleSet(None, config, None, "native")
+        entry = {
+            "id": 23,
+            "name": "native",
+            "runnerGroupId": 81,
+            "labels": [{"name": "native"}],
+        }
+        groups = {
+            "count": 2,
+            "value": [
+                {"id": 1, "name": "Default", "isDefaultGroup": False},
+                {"id": 81, "name": "Renamed", "isDefaultGroup": True},
+            ],
+        }
+        client.admin = AsyncMock(side_effect=[groups, {"value": [entry]}])
+        self.assertEqual(await client.resolve(), entry)
+        self.assertEqual(client.group_id, 81)
+        client.group_id = None
+        groups["value"][0]["isDefaultGroup"] = True
+        client.admin = AsyncMock(return_value=groups)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            await client.resolve()
+        self.assertEqual(client.admin.await_count, 1)
+        client.config = {"github_url": "https://github.com/Example"}
+        with self.assertRaisesRegex(ValueError, "requires a verified"):
+            await client.resolve()
+
+    async def test_name_lookup_and_existing_id_verify_scope_and_labels(self):
+        from unittest.mock import AsyncMock
+
+        client = ScaleSet(None, {}, None, "native", 52)
+        entry = {
+            "id": 23,
+            "name": "native",
+            "runnerGroupId": 52,
+            "labels": [{"name": "native"}],
+        }
+        for malformed in (
+            dict(entry, runnerGroupId=7),
+            dict(entry, id=True),
+            dict(entry, name="native-parked-23"),
+            dict(entry, labels=[{"name": "other"}]),
+        ):
+            client.admin = AsyncMock(return_value={"value": [malformed]})
+            with self.assertRaises(ValueError):
+                await client.resolve()
+            self.assertEqual(client.admin.await_count, 1)
+        client.admin = AsyncMock(return_value={"value": [entry, entry]})
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            await client.resolve()
+        client.admin = AsyncMock(return_value={"value": [], "count": 1})
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            await client.resolve()
+
+    async def test_bad_acquire_result_is_never_acknowledged(self):
+        from unittest.mock import AsyncMock, Mock
+
+        client = ScaleSet(None, {}, None, "native", 42)
+        message = {
+            "messageId": 5,
+            "messageType": "RunnerScaleSetJobMessages",
+            "body": json.dumps([{"messageType": "JobAvailable", "runnerRequestId": 1}]),
+        }
+        for response in (
+            None,
+            {},
+            {"value": [True]},
+            {"value": [[1]]},
+            {"value": [2]},
+            {"value": [1, 1]},
+            {"value": [1], "count": 2},
+        ):
+            with self.subTest(response=response):
+                client.queue = AsyncMock(side_effect=[message, response])
+                journal = Mock()
+                with self.assertRaises(ValueError):
+                    await client.consume(lambda: 1, Mock(), journal)
+                self.assertEqual(client.queue.await_count, 2)
+                self.assertEqual(journal.call_count, 1)
+                self.assertIsNone(journal.call_args.args[-1])
+
+    async def test_queue_failure_redacts_url_and_preserves_retry(self):
+        from scaleset import RequestFailed
+
+        async def reject(_):
+            return web.Response(
+                status=429,
+                headers={"Retry-After": "31", "X-GitHub-Request-Id": "ref-73"},
+            )
+
+        app = web.Application()
+        app.router.add_get("/private-queue", reject)
+        async with TestServer(app) as server, ClientSession() as http:
+            client = ScaleSet(http, {}, None, "native", 52)
+            client.session = {
+                "messageQueueUrl": str(server.make_url("/private-queue?sig=secret")),
+                "messageQueueAccessToken": "private-bearer",
+            }
+            with self.assertRaises(RequestFailed) as ctx:
+                await client.queue("GET", capacity=2)
+            self.assertEqual(ctx.exception.retry_after, 31)
+            self.assertIn("poll messages returned HTTP 429", str(ctx.exception))
+            self.assertIn("ref-73", str(ctx.exception))
+            self.assertNotIn("private", str(ctx.exception))
+            self.assertNotIn("sig", str(ctx.exception))
+
+    async def test_actions_service_verifies_rest_organization_group(self):
+        from unittest.mock import AsyncMock
+
+        client = ScaleSet(
+            None, {"github_url": "https://github.com/example"}, None, "native", 95
+        )
+        group = {"id": 95, "name": "fixture", "isDefaultGroup": False}
+        client.admin = AsyncMock(return_value={"count": 1, "value": [group]})
+        await client.verify_org_group("fixture")
+        client.admin.assert_awaited_once_with(
+            "GET", "_apis/runtime/runnergroups/", query={"groupName": "fixture"}
+        )
+        for changed in (
+            dict(group, id=28),
+            dict(group, isDefaultGroup=True),
+            dict(group, name="unrelated"),
+        ):
+            client.admin = AsyncMock(return_value={"value": [changed]})
+            with self.assertRaisesRegex(ValueError, "identity"):
+                await client.verify_org_group("fixture")
+
+    async def test_no_message_drain_refreshes_set_statistics(self):
+        from unittest.mock import AsyncMock
+
+        client = ScaleSet(None, {}, None, "native", 73)
+        client.path = "_apis/runtime/runnerscalesets/25"
+        current = {"totalAssignedJobs": 1, "totalRegisteredRunners": 1}
+        complete = {"totalAssignedJobs": 0, "totalRegisteredRunners": 0}
+        client.queue = AsyncMock(return_value=None)
+        client.admin = AsyncMock(
+            return_value={
+                "id": 25,
+                "name": "native",
+                "labels": [{"name": "native"}],
+                "runnerGroupId": 73,
+                "statistics": complete,
+            }
+        )
+
+        def record(pool, events, stats):
+            self.assertEqual(pool, "native")
+            self.assertEqual(events, [])
+            current.update(stats)
+
+        await client.consume(
+            lambda: 2,
+            record,
+            draining=lambda: True,
+            drained=lambda: not any(current.values()),
+        )
+        client.queue.assert_awaited_once_with("GET", last_id=0, capacity=0)
+        client.admin.assert_awaited_once_with("GET", client.path)

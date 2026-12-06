@@ -11,3 +11,10 @@
 
 .permission-actions{display:flex;align-items:center;flex-wrap:wrap;gap:1rem;margin-block:12px}
 .permission-button{display:inline-block;padding:8px 14px;border-radius:6px;background:var(--green);color:var(--bg);font-weight:650;text-decoration:none}
+
+.management{padding-block:2rem}.management h1{margin-bottom:1.25rem}
+.management section{margin-top:1.5rem}.management form{display:flex;align-items:end;gap:.7rem;flex-wrap:wrap;margin-block:.8rem}
+.management label{display:grid;gap:.25rem;min-width:min(100%,18rem)}
+.management input,.management select,.management button{font:inherit;padding:.4rem .65rem;border:1px solid var(--rule);border-radius:6px;background:var(--surface);color:var(--text)}
+.management button{cursor:pointer;color:var(--bg);background:var(--green)}
+.management :focus-visible{outline:2px solid var(--green);outline-offset:2px}

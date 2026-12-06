@@ -16,6 +16,7 @@ class Inventory:
         self.hosts = {}
         self.capacity = Counter()
         self.clients = {}
+        self.can_issue = lambda pool: True
         self.stats = {}
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
@@ -285,9 +286,11 @@ class Inventory:
             "SELECT DISTINCT pool FROM current_slots WHERE seen>=?",
             (time.time() - HEARTBEAT_SECONDS,),
         )
-        return bool(self.capacity) and set(self.capacity) == self.clients.keys() == {
-            r[0] for r in recent
-        }
+        return (
+            bool(self.capacity)
+            and all(self.can_issue(pool) for pool in self.capacity)
+            and set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
+        )
 
     def reserve(self, name, report, now):
         """A reservation is committed before asynchronous JIT registration begins."""
@@ -323,7 +326,12 @@ class Inventory:
                     slot,
                 ),
             )
-            if lease or not available or pool not in self.clients:
+            if (
+                lease
+                or not available
+                or pool not in self.clients
+                or not self.can_issue(pool)
+            ):
                 return None
             occupied = self.db.execute(
                 """SELECT count(*) FROM current_slots WHERE pool=? AND lease<>''
@@ -347,7 +355,8 @@ class Inventory:
             )
             return self.clients[pool], lease
 
-    def record(self, pool, events, stats):
+    def record(self, pool, events, stats, *, history=None):
+        history = history or pool
         now = int(time.time())
         with self.db:
             for event in events:
@@ -368,7 +377,7 @@ class Inventory:
                     phase=excluded.phase,result=excluded.result,updated=excluded.updated
                     WHERE excluded.phase>jobs.phase""",
                     (
-                        pool,
+                        history,
                         event["runnerRequestId"],
                         event.get("jobDisplayName", ""),
                         repo,
@@ -387,20 +396,32 @@ class Inventory:
                 running = stats["totalRunningJobs"]
                 if not running:
                     self.db.execute(
-                        "DELETE FROM jobs WHERE pool=? AND phase=2", (pool,)
+                        "DELETE FROM jobs WHERE pool=? AND phase=2", (history,)
                     )
                 if (
                     stats["totalAssignedJobs"] == running
                     and not stats["totalAvailableJobs"]
                 ):
                     self.db.execute(
-                        "DELETE FROM jobs WHERE pool=? AND phase<2", (pool,)
+                        "DELETE FROM jobs WHERE pool=? AND phase<2", (history,)
                     )
             self.db.execute(
                 "DELETE FROM jobs WHERE phase=3 AND updated<?", (now - 7 * 86400,)
             )
         if stats is not None:
             self.stats[pool] = stats
+
+    def advertised(self, pool):
+        """Count occupied slots and fresh free slots reported by the supervisors."""
+        row = self.db.execute(
+            """
+            SELECT count(*) FROM current_slots WHERE pool=? AND
+            (lease<>'' OR (available AND seen>=? AND host NOT IN
+            (SELECT host FROM host_updates WHERE expires>?)))
+        """,
+            (pool, time.time() - HEARTBEAT_SECONDS, time.time()),
+        ).fetchone()
+        return row[0]
 
     def snapshot(self):
         pools = []
@@ -414,6 +435,11 @@ class Inventory:
                     "running": running,
                     "queued": max(0, stats.get("totalAssignedJobs", 0) - running),
                     "available": stats.get("totalAvailableJobs", 0),
+                    "acquired": stats.get("totalAcquiredJobs", 0),
+                    "free": self.db.execute(
+                        "SELECT count(*) FROM current_slots WHERE pool=? AND seen>=? AND available AND lease=''",
+                        (name, time.time() - HEARTBEAT_SECONDS),
+                    ).fetchone()[0],
                 }
             )
         slots = []

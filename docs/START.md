@@ -18,14 +18,17 @@ file. Set a private password in the file before starting the service. Open
    the dashboard hostname for the worker TLS certificate. If accessing the UI
    through a localhost tunnel, expand **Worker connection address** and enter
    the NAS address the physical workers will use.
-2. Select **Continue to GitHub**, create the proposed OpenSpeleo app and install
-   it for the **OpenSpeleo organization**. GitHub returns the app key directly
-   to the scheduler. The scheduler looks up the installation ID itself. You can
-   resume an interrupted installation from the dashboard. The browser must be
-   signed in with an account allowed to register and install apps for
-   OpenSpeleo.
+2. Select **Continue to GitHub**, create the proposed App and install it for the
+   selected organization. GitHub returns the app key directly to the scheduler.
+   The scheduler looks up the installation ID itself. You can resume an
+   interrupted installation from the dashboard. The browser must be signed in
+   with an account allowed to register and install apps for the selected
+   organization.
 
 ## Activate scheduler placement
+
+Use [repository access and placement](REPOSITORIES.md) to upgrade an existing
+installation, approve organization permissions and switch each pool.
 
 Choose **Download macOS Runner** or **Download Windows Runner** to download the
 ZIP immediately. Extract it on the worker and launch it as the CI account. On
@@ -126,7 +129,7 @@ automatic crash adoption and drain controls as subsequent operational work.
 Open `http://<NAS-IP>:8090` in your browser and sign in with
 `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`. Browser sign-in lasts 30 days and
 survives container updates through the state volume. Signing out revokes that
-browser session. The read-only dashboard refreshes every three seconds. For each
+browser session. The activity panel refreshes every three seconds. For each
 connected scale set it shows GitHub's running count, assigned jobs waiting for a
 runner, and available requests. Queue and Currently running show GitHub Actions
 jobs across repositories accessible to the installation, including GitHub-hosted

@@ -19,9 +19,11 @@ from urllib.request import urlopen
 import aiohttp
 import dashboard
 from aiohttp import web
-from github_setup import ORGANIZATION, GitHubSetup
+from github_setup import GitHubSetup
 from inventory import Inventory
-from scaleset import RequestFailed, ScaleSet, listen
+from placement import POOLS, Placement
+from repository_access import RepositoryAccess
+from scaleset import RequestFailed
 from workflow_activity import WorkflowActivity
 
 logger = logging.getLogger(__name__)
@@ -190,7 +192,7 @@ async def serve(stack, app, host, port, tls=None):
 
 async def run():
     store = None
-    installation_settings_url = None
+    access = placement = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -224,7 +226,10 @@ async def run():
             return {
                 **state,
                 **activity.snapshot(state["slots"], state["machines"]),
-                "installation_settings_url": installation_settings_url,
+                "installation_settings_url": access.binding.get(
+                    "installation_settings_url"
+                ),
+                "placement": placement.snapshot(),
             }
 
         ui = dashboard.application(
@@ -232,6 +237,7 @@ async def run():
             os.getenv("DASHBOARD_PASSWORD"),
             dashboard_state,
             setup=setup,
+            management=lambda: (access, placement),
             session_path="/var/lib/ospl/dashboard-sessions.db",
         )
         await serve(stack, ui, "0.0.0.0", 8080)
@@ -259,7 +265,6 @@ async def run():
         cfg = json.loads(config_path.read_text())
         if not cfg.get("app_client_id") or int(cfg["app_installation_id"]) < 1:
             raise ValueError("Configure the GitHub App credentials")
-        installation_settings_url = f"https://github.com/organizations/{ORGANIZATION}/settings/installations/{int(cfg['app_installation_id'])}"
         if setup:
             private_key = setup.app["pem"].encode()
             secrets = setup.root
@@ -273,8 +278,14 @@ async def run():
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
         tls.verify_mode = ssl.CERT_REQUIRED
         tls.load_cert_chain(cert_path, key_path)
-        activity = WorkflowActivity(http, cfg, private_key)
         store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
+        access = RepositoryAccess(http, cfg, private_key, store.db)
+        placement = Placement(store, access, http, cfg, private_key)
+        store.can_issue = lambda pool: (
+            placement.state(pool)["active"] == "legacy" or access.ready
+        )
+        activity = WorkflowActivity(http, cfg, private_key)
+        activity.organization = lambda: access.binding.get("organization")
         if setup:
             setup.inventory = store
         stack.callback(store.db.close)
@@ -290,13 +301,9 @@ async def run():
             tls,
         )
         async with asyncio.TaskGroup() as listeners:
-            tasks = [
-                listeners.create_task(
-                    listen(ScaleSet(http, cfg, private_key, name), store)
-                )
-                for name in ("ospl-macos-arm64", "ospl-windows-x64")
-            ]
+            tasks = [listeners.create_task(placement.serve(name)) for name in POOLS]
             tasks.append(listeners.create_task(activity.listen()))
+            tasks.append(listeners.create_task(access.run()))
             await stop.wait()
             for task in tasks:
                 task.cancel()
