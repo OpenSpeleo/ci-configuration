@@ -60,7 +60,14 @@ def remove_job_tree(path):
 
 
 def job_directory(root):
-    """Keep macOS job paths short enough for Unix sockets and free of whitespace."""
+    """Give each slot a stable, private workspace with room for native build paths."""
+    if os.name == "nt":
+        parent = Path.home().resolve() / ".ospl-jobs"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        if parent.resolve() != parent:
+            raise ValueError(f"Refusing redirected worker directory: {parent}")
+        key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+        return parent / key[:16]
     if sys.platform != "darwin":
         return root / "current-job"
     parent = Path("/private/tmp") / f"openspeleo-jobs-{os.getuid()}"

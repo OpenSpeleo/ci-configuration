@@ -54,6 +54,17 @@ jobs:
         with:
           version: "0.13.10"
           python-version: "3.13"
+      - name: Install the Windows compiler cache
+        shell: pwsh
+        run: |
+          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+            choco install sccache -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Verify Windows native build paths
+        run: >-
+          uv run --no-project python -m unittest discover
+          -s scripts/tests/python -p test_windows_workspace.py
       - name: Launch Windows worker setup ZIP
         working-directory: scheduler
         run: >-
