@@ -26,10 +26,15 @@ set "worker_args=--force"
 
 :manage
 set "OSPL_UPDATE_LAUNCHER=%~f0"
-if not exist "%~dp0update-worker.py" (
-    powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=Split-Path -LiteralPath $env:OSPL_UPDATE_LAUNCHER; $tmp=Join-Path $dir ([IO.Path]::GetRandomFileName()); try { Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/7b7de6b83eef615d2617bfdc7c612bba0224880b/scripts/update-worker.py' -OutFile $tmp; if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($tmp))).Replace('-','') -ne '630746542b8af7d860e33439ebf6ce95d6a658324cdb03e83f76d26cd7ec3817') { throw 'Updater checksum mismatch' }; Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'update-worker.py') } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }"
+if exist "%~dp0update-worker.py" (
+    python "%~dp0update-worker.py" --help | findstr /L /C:"--force" >nul
+    if not errorlevel 1 goto launch
+)
+(
+    powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=Split-Path -LiteralPath $env:OSPL_UPDATE_LAUNCHER; $tmp=Join-Path $dir ([IO.Path]::GetRandomFileName()); try { Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/a1405e776eb10f6fc95545cb35bdba9296519c67/scripts/update-worker.py' -OutFile $tmp; if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($tmp))).Replace('-','') -ne '77541fd50bed0238a30e74aab2e1801127d40879990a29d58a390a9884ced3ad') { throw 'Updater checksum mismatch' }; Move-Item -Force -LiteralPath $tmp -Destination (Join-Path $dir 'update-worker.py') } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }"
     if errorlevel 1 exit /b 1
 )
+:launch
 (
     python "%~dp0update-worker.py" %worker_args%
     if errorlevel 1 exit /b 1

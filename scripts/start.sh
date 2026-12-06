@@ -7,12 +7,12 @@ case "$#:${1-}" in
         if [ "$#" = 2 ] && [ "$2" != --force ]; then
             echo "Usage: $0 [update [--force] | shutdown]" >&2; exit 2
         fi
-        if [ ! -f "$dir/update-worker.py" ]; then
+        if [ ! -f "$dir/update-worker.py" ] || ! python3 "$dir/update-worker.py" --help | grep -q -- --force; then
             tmp=$(mktemp "$dir/.worker-update.XXXXXX")
             trap 'rm -f "$tmp"' EXIT
-            curl -fsSL https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/7b7de6b83eef615d2617bfdc7c612bba0224880b/scripts/update-worker.py -o "$tmp"
+            curl -fsSL https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/a1405e776eb10f6fc95545cb35bdba9296519c67/scripts/update-worker.py -o "$tmp"
             digest=$(shasum -a 256 < "$tmp")
-            [ "${digest%% *}" = 630746542b8af7d860e33439ebf6ce95d6a658324cdb03e83f76d26cd7ec3817 ] || { echo "Updater checksum mismatch" >&2; exit 1; }
+            [ "${digest%% *}" = 77541fd50bed0238a30e74aab2e1801127d40879990a29d58a390a9884ced3ad ] || { echo "Updater checksum mismatch" >&2; exit 1; }
             mv "$tmp" "$dir/update-worker.py"
         fi
         export OSPL_UPDATE_LAUNCHER="$dir/start.sh"
