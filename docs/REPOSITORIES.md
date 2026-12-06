@@ -1,139 +1,101 @@
 # Repository access and native placement
 
-The scheduler binds to the organization in its GitHub App installation. One
-organization runner group has selected repository access. Each native platform
-has a scale set and all enrolled hosts for that platform share its requests.
-GitHub matches jobs. The assigned runner name and group ID on the GitHub job
-identify actual placement. A heartbeat establishes that a supervisor can reach
-the NAS. A connected pool also has a GitHub listener. A slot advertises
-availability after cleanup and the free-space check.
+The GitHub App installation identifies the organization. Its scheduler-owned
+runner group grants selected private repositories access to two scale sets,
+`ospl-macos-arm64` and `ospl-windows-x64`. Both listeners start automatically.
+All enabled repositories share the physical slots for each platform. GitHub
+assigns the job and records the runner name and group ID.
 
-## Upgrade an existing installation
+## Upgrade the NAS scheduler
 
-1. From the NAS Compose directory, record the running scheduler image digest and
-   its publication revision, the state volume name, and the worker commits shown
-   in the dashboard. Take a consistent private backup of the named volume,
-   including the identity directory, database journals and dashboard sessions.
-   Use the actual persisted placement URL. Record current queue, acquired work,
-   active runner names, job links and which hosts have available slots. Keep a
-   known-good job from the existing repository on each platform.
-2. Publish the reviewed scheduler commit using the existing image workflow.
-   After publication, run `docker compose up -d --pull always` with the same
-   Compose project. Confirm the image digest, existing browser session, worker
-   registrations, reservations and downloads. Existing repository listeners
-   start in their original scope. No worker re-enrollment is part of this
-   migration. If the new image fails to reconnect a legacy listener, keep the
-   original placement and use the previously recorded image digest in a Compose
-   override. Recreate only the scheduler service using the original project and
-   named volume. Use this image rollback before the first set is parked. After
-   placement changes, use the pool rollback below.
+Use the same Compose project and named state volume. The volume holds the App
+keys, worker CA, browser sessions, enrolled machines, reservations and job
+history. Updating repository placement requires only the scheduler image.
 
-3. In **Manage repository access**, follow the App settings link. Request
-   organization **Self-hosted runners: Read and write**, repository **Actions:
-   Read-only** and **Metadata: Read-only**. Keep repository **Administration:
-   Read and write** for legacy registration and rollback. An organization owner
-   approves the new permissions on the installation. The scheduler verifies the
-   installation and group through GitHub, then grants the repository from the
-   persisted URL first. Fresh installations select an organization during setup
-   and start with an empty group.
-4. Switch one pool during a quiet period. **Drain and switch to organization
-   placement** checks registration and provisions a standby set. Preflight
-   failures leave existing placement selected. If the group policy restricts
-   workflows, names conflict, or registration fails, capture the operation,
-   status, and request ID when supplied. Keep production in its prior scope. Its
-   existing per-platform hosted override can temporarily serve new jobs.
-5. While draining, old leases continue through job completion and post-actions.
-   Observe outstanding requests before switching. A waiting job bound to its old
-   selection can require a fresh dispatch. Record its workflow, ref, inputs and
-   attempt, confirm it has no acquired runner or active lease, then cancel and
-   dispatch again. Wait for GitHub demand and the local leases to clear. The
-   scheduler parks the drained set by changing its name and label, then
-   activates the target set under the public name. A failed or interrupted
-   rename resumes against the saved set ID.
-6. Run the existing repository's trusted qualification on that platform. Inspect
-   the GitHub job's runner name, runner_group_id and completion. Match the
-   runner to its host and slot. Inspect its cache statistics and its GitHub
-   artifact from a hosted consumer. Repeat on the other pool. Keep both parked
-   legacy sets and the registration permission until rollback is released.
-7. Activate host tool changes under the real CI identities. On Windows run the
-   central elevated provisioner with the CI account selected. Exercise the
-   limited S4U task after it obtains a new logon token. On the Mac activate the
-   runner profile and check the actual LaunchAgent environment. Apply a normal
-   idle worker update if new job-environment mappings are needed. Preserve the
-   original enrollment and existing slot roots.
+1. Open **Manage repository access** and verify each consuming repository has
+   **GitHub access confirmed**. If an existing installation needs a permissions
+   update, use **App permissions** to request organization **Self-hosted
+   runners** read and write, and repository **Actions** and **Metadata** read.
+   An organization owner approves the request via **Installation approval**. An
+   operator starting a fresh installation selects the organization and adds each
+   repository explicitly.
+2. When replacing a scheduler that used repository-scoped pools, first record
+   the source repository, group and scale-set IDs and take a private backup of
+   the state volume. In the dashboard, record queued and acquired requests,
+   assigned runner names, job links, worker revisions and leased slots. Switch
+   new product jobs to their hosted fallback or pause new dispatches during the
+   cutover. Let running jobs finish their cache and artifact post-actions. For a
+   stranded queued run, retain its ref and inputs and check that it has no
+   active job or lease before cancelling it. A running sibling in the same
+   workflow must finish before cancelling the run.
+3. After the reviewed image is published, replace the scheduler from its Compose
+   directory and check both organization listeners:
 
-### Capture the pre-upgrade placement
+   ```sh
+   docker compose up -d --pull always
+   docker compose exec scheduler /scheduler ready
+   ```
 
-Run this from the original Compose directory. It reads only the placement URL,
-published worker revision, reservations and scheduler job observations. Save the
-output with the run links for the cutover.
+   Open **Manage repository access**. Both pools should show **Connected** and
+   the verified organization's group ID. Existing worker services reconnect with
+   their enrolled identities. Leave their launchers and slot directories in
+   place.
+
+4. If a previous deployment registered a scale set under the same public label
+   in a repository, replacing the scheduler stops its listener. The GitHub
+   scale-set registration can still exist and a previously queued job can retain
+   that destination. Before resuming production in that repository, retire
+   unused, conflicting registrations at their original scope. Using an
+   administrator's scale-set client scoped to that repository, look up the saved
+   set with `GetRunnerScaleSetByID`, verify its group, name and labels against
+   the recorded source, and confirm zero demand, no running jobs or registered
+   runners and no occupied local slots. Call `DeleteRunnerScaleSet` on that ID
+   and confirm the old lookup returns HTTP 404. Keep the organization group and
+   its sets intact. If the source has work or its identity cannot be confirmed,
+   keep the affected product on hosted runners while investigating.
+   [GitHub scale-set client](https://github.com/actions/scaleset/blob/main/client.go)
+5. Dispatch a **fresh** trusted qualification run for each platform. Verify its
+   GitHub job record against the group ID shown on the dashboard and match the
+   runner name to a host and slot. Re-dispatch any stranded work from its
+   recorded ref and inputs, observing each product's release approval rules.
+   Restore each product's native routing once its qualification passes.
+
+## Verify placement and repository access
+
+A heartbeat shows the worker can reach the NAS. **Connected** means the pool has
+opened a GitHub listener session. Free slots also require successful cleanup and
+sufficient disk space. Only a GitHub job with an assigned runner name and the
+intended group ID confirms placement. To record them, use the job ID from its
+Actions link:
 
 ```sh
-docker inspect "$(docker compose ps -q scheduler)" --format '{{.Image}}'
-docker compose exec -T scheduler python - <<'PYTHON'
-import json
-import sqlite3
-from pathlib import Path
-
-config = Path("/etc/ospl/scheduler.json")
-if not config.exists():
-    config = Path("/var/lib/ospl/identity/scheduler.json")
-print("Placement", json.loads(config.read_text()).get("github_url"))
-print("Packaged worker", Path("/app/scripts/worker-commit").read_text().strip())
-db = sqlite3.connect("file:/var/lib/ospl/scheduler.db?mode=ro", uri=True)
-db.row_factory = sqlite3.Row
-for query in (
-    "SELECT host,slot,pool,seen,available,lease,confirmed,finishing,worker_commit FROM slots",
-    "SELECT pool,request,repo,run,runner,phase,updated FROM jobs WHERE phase<3",
-):
-    print(json.dumps([dict(row) for row in db.execute(query)]))
-PYTHON
+gh api "repos/$repo/actions/jobs/$job_id" \
+  --jq '{html_url,runner_name,runner_group_id,runner_group_name,conclusion}'
 ```
 
-The older scheduler recorded availability events but discarded acquisition
-responses. Treat pre-upgrade acquisitions without a matching assignment as
-unknown and compare them to GitHub before redispatching.
+For **Connecting**, open **Manage repository access** and read the listener
+error for that pool. Check the installation approval, selected-repository group
+policy, registered pool labels and any reported GitHub retry interval. A failed
+inventory refresh retains the last verified selection and its verification time.
 
-## Verification and rollback
+Before routing a second repository's production jobs, add it in the dashboard
+and confirm the first repository still has access. Run both platforms, overlap
+work from both repositories, and verify recursive checkout, remote cache traffic
+and artifact delivery to a hosted consumer. Record job links and artifact IDs.
+Exercise both Windows hosts. Remove the controlled repository from the
+confirmation page during a test job and observe the job through its
+post-actions. Dispatch a new test job and confirm it waits while the first
+repository continues receiving work. Cancel the waiting test and restore access.
 
-Use the new repository as a controlled second tenant before routing production.
-Add it in the dashboard and check the original repository remains enabled.
-Dispatch trusted jobs to both pool names. Save job URLs, assigned runner/group,
-recursive checkout result, cache hit/restore and artifact IDs and digests.
-Overlap work from both repositories. Exercise both Windows hosts. Start a
-controlled acquired job, record its state, remove the repository with the
-confirmation page, and observe its job and post-actions through completion.
-Dispatch a fresh job while access is revoked, verify that other eligible work
-still runs on the pool, check GitHub shows the test waiting for an eligible
-runner, and cancel it. Re-add the repository before enabling production routing.
-
-If placement needs reverting, set the product's independent hosted override for
-the affected platform and dispatch a fresh run. Reverting just FrameForge does
-not require changing TitanMesh or NAS placement. To revert the entire pool,
-choose legacy placement. This restores repository-scoped eligibility for the
-original private repository, independently of group selection. The scheduler
-checks its immutable repository and organization IDs, App access, repository
-registration and the saved set. It drains and parks the source set and requires
-zero post-rename demand and local leases before assigning the destination its
-slots. If GitHub denies source registration or cannot confirm parking, use the
-affected product's hosted override and retain the source placement for recovery.
-Cancel a pending drain in the dashboard before the destination takes over. The
-parked legacy set is reusable until retired at GitHub. Retire it only after
-qualification on both platforms. Keep state current during rollback. Restoring
-an old database during active work can replay reservations.
-
-For a pool showing **Connecting**, open **Manage repository access** and inspect
-the listener error and verified group. Compare installation approval, the target
-URL, group policy, and actual machine availability before updating workers. When
-a token expires or GitHub rate-limits the installation, the UI retains its last
-verified selection. Group membership, installation visibility, and organization
-job observation are independent.
+Each consuming workflow can revert one platform using its GitHub-hosted
+override. Dispatch a fresh run to evaluate its new destination. Other
+repositories continue to use their existing group access.
 
 ## Onboard the next private repository
 
-1. Give the fleet App access to the trusted private organization repository.
-2. Open **Manage repository access**, find it, choose **Add repository**, and
-   confirm GitHub access on the enabled row.
-3. Route trusted native jobs to `ospl-macos-arm64` and `ospl-windows-x64`,
-   keeping a per-platform hosted fallback.
-4. Verify a completed job and its assigned runner and group on each platform.
+1. Grant the fleet App access to the trusted private organization repository.
+2. In **Manage repository access**, select it, click **Add repository** and
+   check for **GitHub access confirmed**.
+3. Set its trusted native jobs' `runs-on` destinations to `ospl-macos-arm64` and
+   `ospl-windows-x64`, keeping a per-platform hosted fallback.
+4. Verify one completed job's assigned runner and group on each platform.

@@ -27,8 +27,10 @@ file. Set a private password in the file before starting the service. Open
 
 ## Activate scheduler placement
 
-Use [repository access and placement](REPOSITORIES.md) to upgrade an existing
-installation, approve organization permissions and switch each pool.
+The scheduler opens both listeners in the installation's organization runner
+group. In **Manage repository access**, add the private repositories that may
+use these pools. Existing host enrollments survive a scheduler update. See the
+[NAS upgrade and verification procedure](REPOSITORIES.md).
 
 Choose **Download macOS Runner** or **Download Windows Runner** to download the
 ZIP immediately. Extract it on the worker and launch it as the CI account. On
@@ -97,8 +99,7 @@ Download fresh bundles after changing either address.
 
 Check pool readiness with `docker compose exec scheduler /scheduler ready`.
 Before cutting over production, run **Qualify self-hosted workers** once per
-pool from a revision that targets the scale-set names. Wait for jobs on the
-existing listeners to finish before disabling those services. Jobs targeting
+pool from a revision that targets the scale-set names. Jobs targeting
 `ospl-windows-x64` and `ospl-macos-arm64` use the scheduler. Each available slot
 reports to the NAS, which prefers free slot 1 across eligible machines before
 slot 2, then selects the least occupied host and breaks ties by prior placement.

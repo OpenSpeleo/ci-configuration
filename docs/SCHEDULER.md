@@ -25,12 +25,12 @@ routes. A workflow needs only its usual job and the pool name.
 ## Components and connections
 
 1. **GitHub listener.** The Python listener implements GitHub’s scale-set
-   protocol. Create or look up each named scale set in the configured runner
-   group. Open a message session per set, acquire available requests and consume
-   assigned-job statistics plus start and completion events. Reconnect with
-   backoff and jitter. Keep the scale set across process restarts. Scope the
-   group to approved consuming repositories. GitHub’s reference implementation
-   documents the API calls.
+   protocol. Create or look up each named scale set in the installation’s
+   verified organization runner group. Open a message session per set, acquire
+   available requests and consume assigned-job statistics plus start and
+   completion events. Reconnect with backoff and jitter. Keep the scale set
+   across process restarts. Scope the group to approved consuming repositories.
+   GitHub’s reference implementation documents the API calls.
    [Scale-set client](https://github.com/actions/scaleset)
 2. **Placement controller.** A single writer owns desired capacity, observed
    runners, host inventory and reservations in SQLite on a local NAS volume.
@@ -158,25 +158,10 @@ both sides.
    Verify the original build completes including cache and artifact post-actions
    and the next job uses a healthy slot.
 
-## Cutover and rollback
+## Production routing
 
-1. Before pushing the consumer routing change, set the repository variables
-   `CI_WINDOWS_USE_GITHUB_HOSTED` and `CI_MACOS_USE_GITHUB_HOSTED` to `true`.
-   Set `CI_CACHE_RESULTS_URL` to the deployed `CACHE_BASE_URL`, including its
-   trailing slash. See [cache deployment](WORKERS.md#nas-deployment).
-2. After the controller and agent have passed the implementation gates, deploy
-   the controller on the NAS. Configure the GitHub App, runner group and the two
-   pool names in the routing table. Provision host tools and independent slots
-   using [the worker guide](WORKERS.md). Assign unique roots and ports even
-   while persistent services and a canary agent coexist.
-3. Dispatch **Qualify self-hosted workers** from the updated workflow ref for
-   each platform. That workflow always selects the scheduled pool. Verify a
-   second-run restore and the burst distribution before switching production.
-4. Set the qualified platform's hosted override to `false`. Observe a normal CI
-   run through post-actions. Drain the previous persistent workers before
-   retiring them. Keep the hosted macOS signing/packaging route.
-5. For rollback, set the affected platform's hosted override to `true`. Dispatch
-   fresh runs for queued work that needs to move; already scheduled jobs retain
-   their destination. Drain scheduled slots after current jobs finish. To return
-   to persistent native workers, restore the former workflow selectors on a
-   branch and qualify that route first.
+Use the [NAS upgrade and job qualification procedure](REPOSITORIES.md) for an
+existing deployment. Choose the trusted private repositories in the dashboard. A
+repository can direct new jobs on either platform to GitHub-hosted runners using
+its workflow's hosted override. The NAS keeps serving the other repositories
+through the same organization group.

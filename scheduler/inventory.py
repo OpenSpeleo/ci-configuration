@@ -367,6 +367,12 @@ class Inventory:
                 if repo and "/" not in repo and event.get("ownerName"):
                     repo = event["ownerName"] + "/" + repo
                 runner = event.get("runnerName", "")
+                if kind == "JobCompleted" and runner:
+                    self.db.execute(
+                        "UPDATE slots SET finishing=1 WHERE lease=?", (runner,)
+                    )
+                if "runnerRequestId" not in event:
+                    continue
                 self.db.execute(
                     """INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(pool,request) DO UPDATE SET
@@ -388,10 +394,6 @@ class Inventory:
                         now,
                     ),
                 )
-                if kind == "JobCompleted" and runner:
-                    self.db.execute(
-                        "UPDATE slots SET finishing=1 WHERE lease=?", (runner,)
-                    )
             if stats is not None:
                 running = stats["totalRunningJobs"]
                 if not running:

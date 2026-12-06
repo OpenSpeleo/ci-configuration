@@ -52,6 +52,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 "organizations/Test-Fleet/settings/apps/new", await page.text()
             )
             self.assertIn("organization_self_hosted_runners", await page.text())
+            self.assertNotIn("administration", await page.text())
             callback = "/setup/github/callback"
             self.assertEqual((await ui.get(callback + "?state=wrong")).status, 403)
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -80,16 +81,29 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 recovered.status()["app_permissions_url"],
                 "https://github.com/organizations/Test-Fleet/settings/apps/test-scheduler/permissions",
             )
-            api.get.return_value = reply(404, {})
+            api.get.side_effect = [reply(200, app), reply(404, {})]
             await recovered.discover()
             self.assertFalse(recovered.config_path.exists())
-            api.get.return_value = reply(
-                200, {"id": 123, "app_id": 45, "account": app["owner"]}
-            )
+            api.get.side_effect = [
+                reply(200, app),
+                reply(200, {"id": 123, "app_id": 45, "account": app["owner"]}),
+            ]
             await recovered.discover()
             self.assertEqual(
-                json.loads(recovered.config_path.read_bytes())["app_installation_id"],
-                123,
+                json.loads(recovered.config_path.read_bytes()),
+                {
+                    "app_client_id": "test-client",
+                    "app_installation_id": 123,
+                    "organization_id": 99,
+                    "hosts": {},
+                },
+            )
+            self.assertEqual(
+                api.get.call_args_list[-2].args, ("https://api.github.com/app",)
+            )
+            self.assertEqual(
+                api.get.call_args.args,
+                ("https://api.github.com/orgs/Test-Fleet/installation",),
             )
             self.assertEqual(recovered.identities.ca_pem, setup.identities.ca_pem)
             server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -132,7 +146,9 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 },
             }
             path = root / "scheduler.json"
-            path.write_text(json.dumps(config))
+            path.write_text(
+                json.dumps(dict(config, github_url="https://github.com/Org/product"))
+            )
             database = root / "scheduler.db"
             Inventory(database, config["hosts"]).db.close()
             setup = GitHubSetup(root, None)

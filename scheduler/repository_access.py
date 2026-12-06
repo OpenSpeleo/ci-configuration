@@ -1,7 +1,6 @@
 """Reconcile the installation's repository inventory and organization runner group."""
 
 import asyncio
-import re
 import secrets
 import time
 from datetime import datetime
@@ -49,20 +48,6 @@ class GitHubAccess:
                 },
                 **kwargs,
             ) as response:
-                # GitHub redirects renamed repositories to their immutable ID.
-                # Follow only this read-only redirect on the GitHub API origin.
-                if (
-                    response.status == 301
-                    and method == "GET"
-                    and path.startswith("repos/")
-                ):
-                    target = URL(response.headers.get("Location", ""))
-                    if (
-                        target.is_absolute()
-                        and target.origin() == API.origin()
-                        and re.fullmatch(r"/repositories/[0-9]+", target.path)
-                    ):
-                        return await self.request("GET", target.path.lstrip("/"), token)
                 if response.status == 204:
                     return None
                 if response.status in (200, 201):
@@ -165,7 +150,7 @@ class RepositoryAccess:
             CREATE TABLE IF NOT EXISTS fleet_binding(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), installation_id INTEGER NOT NULL,
                 organization_id INTEGER NOT NULL, organization TEXT NOT NULL, group_name TEXT NOT NULL,
-                group_id INTEGER, legacy_repository_id INTEGER, legacy_seeded INTEGER NOT NULL DEFAULT 0,
+                group_id INTEGER,
                 app_permissions_url TEXT NOT NULL, verified_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS fleet_repositories(
@@ -174,6 +159,19 @@ class RepositoryAccess:
                 revision INTEGER NOT NULL DEFAULT 0
             );
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(fleet_binding)")}
+        if "legacy_seeded" in columns:
+            # Discard an interrupted automatic grant. An explicit dashboard
+            # operation for any repository remains durable across restarts.
+            with db:
+                db.execute("""
+                    UPDATE fleet_repositories SET pending=0,desired=NULL,revision=revision+1
+                    WHERE pending AND desired=1 AND id IN (
+                        SELECT legacy_repository_id FROM fleet_binding WHERE legacy_seeded=0
+                    )
+                """)
+                db.execute("ALTER TABLE fleet_binding DROP COLUMN legacy_repository_id")
+                db.execute("ALTER TABLE fleet_binding DROP COLUMN legacy_seeded")
 
     @property
     def binding(self):
@@ -232,17 +230,6 @@ class RepositoryAccess:
             raise AccessError(
                 409, "Installation does not belong to the configured organization."
             )
-        parts = self._target()
-        if (
-            not old
-            and not self.config.get("organization_id")
-            and parts
-            and parts[0].casefold() != org["login"].casefold()
-        ):
-            raise AccessError(
-                409,
-                "The configured GitHub owner differs from the verified installation organization.",
-            )
         if not old:
             app = await self.api.app("GET", "app")
             if app["id"] != install["app_id"]:
@@ -284,19 +271,6 @@ class RepositoryAccess:
                 "Grant Organization Self-hosted runners write and Repository Actions read and metadata access, then approve the installation update.",
             )
         return self.binding
-
-    def _target(self):
-        if not self.config.get("github_url"):
-            return []
-        url = URL(self.config["github_url"])
-        parts = url.path.strip("/").split("/")
-        if (
-            url.origin() != URL("https://github.com")
-            or len(parts) not in (1, 2)
-            or not all(parts)
-        ):
-            raise AccessError(409, "Expected a GitHub organization or repository URL.")
-        return parts
 
     def _validate_group(self, data, binding):
         if (
@@ -425,36 +399,9 @@ class RepositoryAccess:
                 (rid,),
             )
 
-    async def _seed(self, group):
-        binding = self.binding
-        parts = self._target()
-        if binding["legacy_seeded"] or len(parts) != 2:
-            return
-        rid = binding["legacy_repository_id"]
-        if rid is None:
-            repo = await self.api.installed("GET", "repos/" + "/".join(parts))
-            reason = ineligible(repo, binding["organization_id"])
-            rid = repo["id"]
-            if reason or not self._row(rid) or self._row(rid)["reason"]:
-                raise AccessError(
-                    409, f"Cannot migrate the configured legacy repository. {reason}"
-                )
-            with self.db:
-                self.db.execute(
-                    "UPDATE fleet_binding SET legacy_repository_id=?", (rid,)
-                )
-                self.db.execute(
-                    "UPDATE fleet_repositories SET desired=1,pending=1,revision=revision+1 WHERE id=?",
-                    (rid,),
-                )
-        await self._apply(group, rid)
-        with self.db:
-            self.db.execute("UPDATE fleet_binding SET legacy_seeded=1")
-
     async def _prepare(self):
         try:
             group = await self._read()
-            await self._seed(group)
         except (AccessError, KeyError, TypeError, ValueError):
             self._verified = False
             raise

@@ -1,19 +1,16 @@
 """Login, browser sessions and read-only views for runner activity."""
 
-import asyncio
 from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest, digest
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import aiohttp
 from aiohttp import web
 from dashboard_sessions import SESSION_SECONDS, DashboardSessions
 from github_setup import RENDER
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from repository_access import AccessError
-from scaleset import RequestFailed
 
 ASSETS = Path(__file__).with_name("web")
 COOKIE = "ospl_dashboard_session"
@@ -119,10 +116,8 @@ def application(
     async def page(request):
         return render(
             "index.html" if request.path == "/" else "activity.html",
-            {**snapshot(), **(setup.status() if setup else {})},
+            {**(setup.status() if setup else {}), **snapshot()},
         )
-
-    placement_lock = asyncio.Lock()
 
     def csrf(request):
         return digest(
@@ -146,36 +141,11 @@ def application(
             ):
                 raise web.HTTPForbidden(text="Refresh the page before submitting.")
             try:
-                action = request.match_info["action"]
-                if action == "placement":
-                    async with placement_lock:
-                        await placement.request(
-                            form["pool"], form["desired"], form["expected"]
-                        )
+                repo, revision = (int(i) for i in form["selection"].split("/"))
+                if request.match_info["action"] == "add":
+                    await access.add(repo, revision)
                 else:
-                    repo, revision = (int(i) for i in form["selection"].split("/"))
-                    if action == "add":
-                        await access.add(repo, revision)
-                    elif repo == access.binding.get("legacy_repository_id"):
-                        async with placement_lock:
-                            if any(
-                                p["active"] == "legacy" or p["desired"] == "legacy"
-                                for p in placement.snapshot()
-                            ):
-                                raise ValueError(
-                                    "Finish the legacy pool migration before removing its repository."
-                                )
-                            await access.remove(repo, revision)
-                    else:
-                        await access.remove(repo, revision)
-            except (TimeoutError, aiohttp.ClientError, RequestFailed) as exc:
-                return render(
-                    "management_error.html",
-                    {
-                        "message": f"Placement preflight failed: {exc if isinstance(exc, RequestFailed) else type(exc).__name__}. The previous placement remains selected."
-                    },
-                    status=503,
-                )
+                    await access.remove(repo, revision)
             except AccessError as exc:
                 return render(
                     "management_error.html", {"message": str(exc)}, status=exc.status
@@ -259,5 +229,5 @@ def application(
         app.router.add_get("/repositories", repositories)
         app.router.add_get("/repositories/status", repositories)
         app.router.add_get(r"/repositories/{repo:\d+}/remove", repositories)
-        app.router.add_post("/repositories/{action:add|remove|placement}", repositories)
+        app.router.add_post("/repositories/{action:add|remove}", repositories)
     return app

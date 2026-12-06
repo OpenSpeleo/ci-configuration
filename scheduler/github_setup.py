@@ -29,6 +29,9 @@ class GitHubSetup:
         self.hosts = {}
         if self.config_path.is_file():
             cfg = json.loads(self.config_path.read_bytes())
+            if "github_url" in cfg:
+                del cfg["github_url"]
+                publish(self.config_path, json.dumps(cfg).encode())
             self.hosts = cfg["hosts"]
         self.app = (
             json.loads(self.app_path.read_bytes()) if self.app_path.exists() else None
@@ -112,7 +115,6 @@ class GitHubSetup:
             },
             "default_permissions": {
                 "actions": "read",
-                "administration": "write",
                 "metadata": "read",
                 "organization_self_hosted_runners": "write",
             },
@@ -170,7 +172,6 @@ class GitHubSetup:
                 worker_host=pending[3],
                 organization=app["owner"]["login"],
                 organization_id=app["owner"]["id"],
-                app_id=app["id"],
             )
             publish(self.app_path, json.dumps(saved).encode())
             self.app = saved
@@ -189,27 +190,25 @@ class GitHubSetup:
             self.app["pem"],
             algorithm="RS256",
         )
-        # An interrupted pre-upgrade registration saved only the App identity.
-        if not self.app.get("organization"):
-            async with self.http.get(
-                "https://api.github.com/app",
-                headers={"Authorization": "Bearer " + token},
-                allow_redirects=False,
-            ) as response:
-                if response.status != 200:
-                    return
-                metadata = await response.json()
-            if metadata["owner"]["type"] != "Organization":
-                return
-            self.app.update(
-                organization=metadata["owner"]["login"],
-                organization_id=metadata["owner"]["id"],
-                app_id=metadata["id"],
-            )
-            publish(self.app_path, json.dumps(self.app).encode())
+        headers = {"Authorization": "Bearer " + token}
         async with self.http.get(
-            f"https://api.github.com/orgs/{self.app['organization']}/installation",
-            headers={"Authorization": "Bearer " + token},
+            "https://api.github.com/app", headers=headers, allow_redirects=False
+        ) as response:
+            if response.status != 200:
+                logger.warning("GitHub App lookup returned HTTP %d", response.status)
+                return
+            app = await response.json()
+        owner = app["owner"]
+        if owner["type"] != "Organization" or owner["id"] != self.app.get(
+            "organization_id", owner["id"]
+        ):
+            logger.warning(
+                "The GitHub App owner differs from the selected organization"
+            )
+            return
+        async with self.http.get(
+            f"https://api.github.com/orgs/{owner['login']}/installation",
+            headers=headers,
             allow_redirects=False,
         ) as response:
             if response.status != 200:
@@ -223,8 +222,8 @@ class GitHubSetup:
         account = installation["account"]
         if (
             account["type"] != "Organization"
-            or account["id"] != self.app["organization_id"]
-            or installation["app_id"] != self.app["app_id"]
+            or account["id"] != owner["id"]
+            or installation["app_id"] != app["id"]
             or installation.get("suspended_at")
         ):
             logger.warning(
@@ -232,7 +231,6 @@ class GitHubSetup:
             )
             return
         cfg = {
-            "github_url": "https://github.com/" + account["login"],
             "organization_id": account["id"],
             "app_client_id": self.app["client_id"],
             "app_installation_id": int(installation["id"]),

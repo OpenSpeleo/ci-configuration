@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import time
 from email.utils import parsedate_to_datetime
 
@@ -47,6 +48,7 @@ _FIELDS = {
         "totalAcquiredJobs",
         "totalRegisteredRunners",
         "runnerGroupId",
+        "runnerGroupName",
         "isDefaultGroup",
         "count",
         "labels",
@@ -104,6 +106,38 @@ def positive_id(value):
     return type(value) is int and 0 < value <= 2**63 - 1
 
 
+def decode_events(body):
+    if body is not None and not isinstance(body, str):
+        raise ValueError("Expected a JSON-encoded scale-set event batch")
+    batch = decode_payload(body) if body else None
+    if batch is None:
+        return []
+    if not isinstance(batch, list) or any(
+        event is not None and not isinstance(event, dict) for event in batch
+    ):
+        raise ValueError("Expected an array of scale-set event objects")
+    events = []
+    for event in batch:
+        if event is None:
+            continue
+        kind = event.get("messageType")
+        if kind not in ("JobAvailable", "JobAssigned", "JobStarted", "JobCompleted"):
+            continue
+        request = event.get("runnerRequestId")
+        if kind == "JobAvailable" and not positive_id(request):
+            raise ValueError("Invalid JobAvailable acquisition request ID")
+        if request is not None and (
+            type(request) is not int or not -(2**63) <= request < 2**63
+        ):
+            raise ValueError(f"Invalid {kind} request ID")
+        if request is None or request == 0:
+            # A lifecycle notification can identify the runner without a
+            # request. Keep the completion signal but never synthesize a DB key.
+            event.pop("runnerRequestId", None)
+        events.append(event)
+    return events
+
+
 def listed(response):
     items = response.get("value") if isinstance(response, dict) else None
     if not isinstance(items, list) or response.get("count", len(items)) != len(items):
@@ -142,18 +176,6 @@ class GitHubInstallation:
         except (aiohttp.ClientError, TimeoutError):
             raise RequestFailed(None, operation=operation) from None
 
-    def target_parts(self):
-        cfg = self.config
-        target = URL(cfg["github_url"])
-        parts = target.path.strip("/").split("/")
-        if (
-            target.origin() != URL("https://github.com")
-            or len(parts) not in (1, 2)
-            or not all(parts)
-        ):
-            raise ValueError("Expected a GitHub organization or repository URL")
-        return parts
-
     async def installation_token(self):
         cfg = self.config
         now = int(time.time())
@@ -175,32 +197,39 @@ class GitHubInstallation:
 
 
 class ScaleSet(GitHubInstallation):
-    def __init__(self, http, config, private_key, pool, group_id=None):
+    def __init__(self, http, config, private_key, pool, organization, group_id):
         super().__init__(http, config, private_key)
+        if not isinstance(organization, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9-]*", organization
+        ):
+            raise ValueError("Expected the verified GitHub organization login")
+        if not positive_id(group_id):
+            raise ValueError("Expected the dedicated organization runner group ID")
         self.pool = pool
+        self.organization = organization
         self.group_id = group_id
+        self.runtime_group_id = None
+        self.group_name = None
         self.connection = {}
         self.refresh_lock = asyncio.Lock()
         self.path = None
         self.session = None
 
     async def authenticate(self):
-        parts = self.target_parts()
-        target = self.config["github_url"]
         token = await self.installation_token()
-        scope = API / ("orgs" if len(parts) == 1 else "repos")
-        for part in parts:
-            scope = scope / part
         registration = await self.request(
             "POST",
-            scope / "actions/runners/registration-token",
+            API / "orgs" / self.organization / "actions/runners/registration-token",
             "Bearer " + token,
         )
         self.connection = await self.request(
             "POST",
             API / "actions/runner-registration",
             "RemoteAuth " + registration["token"],
-            json={"url": str(target), "runner_event": "register"},
+            json={
+                "url": f"https://github.com/{self.organization}",
+                "runner_event": "register",
+            },
         )
 
     def service_url(self, path):
@@ -230,68 +259,59 @@ class ScaleSet(GitHubInstallation):
                     if self.connection is connection:
                         self.connection = {}
 
-    async def verify_org_group(self, name):
-        if len(self.target_parts()) != 1 or not positive_id(self.group_id):
-            raise ValueError("Expected a verified organization and runner group")
+    async def lookup_group(self, name):
         matches = listed(
             await self.admin(
                 "GET", "_apis/runtime/runnergroups/", query={"groupName": name}
             )
         )
+        if len(matches) != 1 or not isinstance(matches[0], dict):
+            raise ValueError(
+                f"Actions Service group identity lookup returned {len(matches)} matches for {name!r}; expected one."
+            )
+        group = matches[0]
         if (
-            len(matches) != 1
-            or not isinstance(matches[0], dict)
-            or not positive_id(matches[0].get("id"))
-            or matches[0]["id"] != self.group_id
-            or matches[0].get("name") != name
-            or matches[0].get("isDefaultGroup") is not False
+            not positive_id(group.get("id"))
+            or group.get("name") != name
+            or not isinstance(group.get("isDefaultGroup", False), bool)
         ):
             raise ValueError(
-                "Actions Service group identity differs from the GitHub organization runner group"
+                f"Actions Service returned an invalid group identity for {name!r}."
             )
+        return group
 
-    async def resolve(self, known_id=None, *, standby=False):
-        if self.group_id is None:
-            if len(self.target_parts()) != 2:
-                raise ValueError(
-                    "Organization placement requires a verified runner group ID"
-                )
-            # The default group can be renamed. Select its flag in the full
-            # repository-scoped list. Older services require the name filter.
-            try:
-                groups = listed(await self.admin("GET", "_apis/runtime/runnergroups/"))
-            except RequestFailed as exc:
-                if exc.status != 400:
-                    raise
-                groups = []
-            if not groups:
-                groups = listed(
-                    await self.admin(
-                        "GET",
-                        "_apis/runtime/runnergroups/",
-                        query={"groupName": "Default"},
-                    )
-                )
-            defaults = [
-                g
-                for g in groups
-                if isinstance(g, dict) and g.get("isDefaultGroup") is True
-            ]
-            if len(defaults) != 1 or not positive_id(defaults[0].get("id")):
-                raise ValueError(
-                    "GitHub did not identify exactly one legacy default runner group"
-                )
-            self.group_id = defaults[0]["id"]
-        if not positive_id(self.group_id):
-            raise ValueError("Invalid GitHub runner group ID")
-        if known_id:
-            self.path = f"{SETS}/{known_id}"
-            entry = await self.admin("GET", self.path)
+    async def verify_org_group(self, name):
+        group = await self.lookup_group(name)
+        # The Actions Service may omit a false flag. The REST group is already
+        # verified as selected-access, nondefault and owned by this installation.
+        if group.get("isDefaultGroup"):
+            raise ValueError(
+                f"Actions Service group identity for {name!r} is the default group."
+            )
+        # Like Actions Runner Controller, use the org-scoped service's own ID
+        # for scale-set operations. Repository access uses the REST group's ID.
+        self.runtime_group_id = group["id"]
+        self.group_name = name
+        return self.runtime_group_id
+
+    async def resolve(self, known_id=None):
+        if self.runtime_group_id is None:
+            raise ValueError(
+                "Verify the organization group in Actions Service before resolving its scale set"
+            )
+        if known_id is not None:
+            if not positive_id(known_id):
+                raise ValueError("Invalid saved scale-set ID")
+            path = f"{SETS}/{known_id}"
+            entry = await self.admin("GET", path)
             self.verify(entry, known_id)
+            self.path = path
             return entry
-        name = f"{self.pool}-standby-{self.group_id}" if standby else self.pool
+        name = self.pool
         sets = await self.admin(
-            "GET", SETS, query={"runnerGroupId": str(self.group_id), "name": name}
+            "GET",
+            SETS,
+            query={"runnerGroupId": str(self.runtime_group_id), "name": name},
         )
         matches = listed(sets)
         if len(matches) > 1:
@@ -304,7 +324,7 @@ class ScaleSet(GitHubInstallation):
                 SETS,
                 json={
                     "name": name,
-                    "runnerGroupId": self.group_id,
+                    "runnerGroupId": self.runtime_group_id,
                     "labels": [{"name": name, "type": "System"}],
                     "RunnerSetting": {"disableUpdate": True},
                 },
@@ -325,17 +345,13 @@ class ScaleSet(GitHubInstallation):
             or not positive_id(entry.get("id"))
             or not positive_id(entry.get("runnerGroupId"))
             or entry["id"] != set_id
-            or entry["runnerGroupId"] != self.group_id
+            or entry["runnerGroupId"] != self.runtime_group_id
+            or entry.get("runnerGroupName", self.group_name) != self.group_name
         ):
             raise ValueError("Unexpected scale-set or group ID")
-        names = {
-            self.pool,
-            f"{self.pool}-standby-{self.group_id}",
-            f"{self.pool}-parked-{set_id}",
-        }
         labels = entry.get("labels")
         if (
-            entry.get("name") not in names
+            entry.get("name") != self.pool
             or not isinstance(labels, list)
             or len(labels) != 1
             or not isinstance(labels[0], dict)
@@ -343,26 +359,11 @@ class ScaleSet(GitHubInstallation):
         ):
             raise ValueError("Unexpected scale-set name or labels")
 
-    async def rename(self, entry, name):
-        if entry["name"] == name:
-            return
-        changed = await self.admin(
-            "PATCH",
-            self.path,
-            json={
-                "name": name,
-                "runnerGroupId": self.group_id,
-                "labels": [{"name": name, "type": "System"}],
-                "RunnerSetting": {"disableUpdate": True},
-            },
-        )
-        self.verify(changed, entry["id"])
-        if changed["name"] != name:
-            raise ValueError("GitHub did not confirm scale-set rename")
-
     async def open(self):
         if self.path is None:
-            await self.resolve()
+            raise ValueError(
+                "Resolve the organization scale set before opening a session"
+            )
         self.session = await self.admin(
             "POST", self.path + "/sessions", json={"ownerName": "ospl-scheduler"}
         )
@@ -384,7 +385,7 @@ class ScaleSet(GitHubInstallation):
                     url.path.rstrip("/") + "/" + str(ack), keep_query=True
                 )
             else:
-                if last_id:
+                if last_id > 0:
                     url = url.update_query(lastMessageId=str(last_id))
                 options["headers"] = {
                     "X-ScaleSetMaxCapacity": str(capacity),
@@ -419,41 +420,20 @@ class ScaleSet(GitHubInstallation):
         )
         return result["encodedJITConfig"]
 
-    async def consume(
-        self,
-        capacity,
-        record,
-        journal=None,
-        draining=lambda: False,
-        drained=lambda: False,
-    ):
+    async def consume(self, capacity, record, journal=None, *, accepting=lambda: True):
         last_id = 0
         while True:
-            if draining() and drained():
-                return
             message = await self.queue(
-                "GET", last_id=last_id, capacity=0 if draining() else capacity()
+                "GET", last_id=last_id, capacity=capacity() if accepting() else 0
             )
             if message is None:
-                if draining():
-                    # Runner deregistration and released assignments can change
-                    # totals without generating another job event.
-                    current = await self.admin("GET", self.path)
-                    self.verify(current, int(self.path.rsplit("/", 1)[-1]))
-                    record(self.pool, [], current["statistics"])
                 continue
             if message["messageType"] != "RunnerScaleSetJobMessages":
                 raise ValueError("Unsupported scale-set message")
-            events = decode_payload(message.get("body") or "[]")
-            if (
-                not isinstance(events, list)
-                or any(
-                    not isinstance(e, dict) or not positive_id(e.get("runnerRequestId"))
-                    for e in events
-                )
-                or not positive_id(message.get("messageId"))
-            ):
-                raise ValueError("Invalid scale-set message or request ID")
+            message_id = message.get("messageId")
+            if type(message_id) is not int or not -(2**63) <= message_id < 2**63:
+                raise ValueError("Invalid scale-set queue message ID")
+            events = decode_events(message.get("body"))
             ids = list(
                 dict.fromkeys(
                     e["runnerRequestId"]
@@ -461,7 +441,7 @@ class ScaleSet(GitHubInstallation):
                     if e["messageType"] == "JobAvailable"
                 )
             )
-            if ids and not draining():
+            if ids and accepting():
                 if journal:
                     journal(events, ids, None)
                 acquired = listed(await self.queue("POST", acquire=ids))
@@ -472,5 +452,5 @@ class ScaleSet(GitHubInstallation):
                 if journal:
                     journal(events, ids, acquired)
             record(self.pool, events, message.get("statistics"))
-            await self.queue("DELETE", ack=message["messageId"])
-            last_id = message["messageId"]
+            await self.queue("DELETE", ack=message_id)
+            last_id = message_id

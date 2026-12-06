@@ -16,9 +16,9 @@ OPEN_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
 
 
 class WorkflowActivity(GitHubInstallation):
-    def __init__(self, http, config, key):
+    def __init__(self, http, config, key, organization):
         super().__init__(http, config, key)
-        self.organization = None
+        self.organization = organization
         self.repositories = {}
         self.errors = {}
         self.loading = True
@@ -193,26 +193,17 @@ class WorkflowActivity(GitHubInstallation):
             }
 
     async def refresh(self, deep):
+        login = self.organization()
+        if not login:
+            return
         if time.monotonic() >= self.token_until:
             self.auth = "Bearer " + await self.installation_token()
             self.token_until = time.monotonic() + 3000
-        if self.organization:
-            login = self.organization()
-            if not login:
-                return
-            parts = [login]
-        else:
-            parts = self.target_parts()
-        if len(parts) == 2:
-            repos = ["/".join(parts)]
-        else:
-            repos = [
-                r["full_name"]
-                async for r in self.pages(
-                    API / "installation/repositories", "repositories"
-                )
-                if r["owner"]["login"].casefold() == parts[0].casefold()
-            ]
+        repos = [
+            r["full_name"]
+            async for r in self.pages(API / "installation/repositories", "repositories")
+            if r["owner"]["login"].casefold() == login.casefold()
+        ]
         for removed in self.repositories.keys() - set(repos):
             del self.repositories[removed]
             for key in [key for key in self.tracked if key[0] == removed]:

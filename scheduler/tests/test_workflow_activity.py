@@ -9,7 +9,7 @@ from workflow_activity import WorkflowActivity
 
 class ActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_rate_limit_defers_new_job_requests(self):
-        feed = WorkflowActivity(None, {"github_url": "https://github.com/org"}, None)
+        feed = WorkflowActivity(None, {}, None, lambda: "org")
         feed.request = AsyncMock()
         self.assertIn("120", feed.error(RequestFailed(429, 120)))
         with self.assertRaises(RequestFailed):
@@ -17,7 +17,7 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         feed.request.assert_not_awaited()
 
     async def test_github_jobs_paginate_and_preserve_outcomes_and_assignment(self):
-        feed = WorkflowActivity(None, {"github_url": "https://github.com/org"}, None)
+        feed = WorkflowActivity(None, {}, None, lambda: "org")
         feed.installation_token = AsyncMock(return_value="token")
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         run = {"id": 123, "status": "in_progress", "created_at": now, "updated_at": now}
@@ -98,9 +98,7 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Actions read", feed.snapshot([])["activity_errors"]["org/repo"])
 
     async def test_machine_counts_match_jobs_across_slots_and_released_leases(self):
-        feed = WorkflowActivity(
-            None, {"github_url": "https://github.com/org/repo"}, None
-        )
+        feed = WorkflowActivity(None, {}, None, lambda: "org")
         names = ["win-m1", "win-m2", "win-m1"]
         slots = [
             {
@@ -122,15 +120,19 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(view["active"]), 3)
 
     async def test_job_assignment_refreshes_while_history_is_loading(self):
-        feed = WorkflowActivity(
-            None, {"github_url": "https://github.com/org/repo"}, None
-        )
+        feed = WorkflowActivity(None, {}, None, lambda: "org")
         feed.installation_token = AsyncMock(return_value="token")
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         history_started, release_history = asyncio.Event(), asyncio.Event()
         status = "queued"
 
         async def api(method, url, auth, params):
+            if url.path == "/installation/repositories":
+                return {
+                    "repositories": [
+                        {"full_name": "org/repo", "owner": {"login": "org"}}
+                    ]
+                }
             if url.path.endswith("/runs"):
                 runs = [
                     {"id": i, "status": s, "created_at": now, "updated_at": now}

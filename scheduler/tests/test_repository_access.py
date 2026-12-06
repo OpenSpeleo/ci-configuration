@@ -108,14 +108,6 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
             )
-        if path.startswith("/repos/"):
-            return web.json_response(
-                next(
-                    repo
-                    for repo in self.repos.values()
-                    if repo["full_name"] == path[7:]
-                )
-            )
         group = f"/orgs/{self.org['login']}/actions/runner-groups"
         if path == group and request.method == "GET":
             return web.json_response(
@@ -189,23 +181,52 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.members)
         self.assertEqual(self.writes, [("PUT", 5), ("PUT", 102), ("DELETE", 102)])
 
-    async def test_restart_after_lost_legacy_grant(self):
-        self.config["github_url"] = "https://github.com/Private-Org/repo-73"
+    async def test_restart_after_lost_operator_grant(self):
+        await self.access.refresh()
         self.fail_after_write = True
         with self.assertRaisesRegex(AccessError, "503"):
-            await self.access.refresh()
-        self.assertEqual(self.members, {73})
+            await self.access.add(73, self.row(73)["revision"])
         self.assertTrue(self.row(73)["pending"])
         group = self.group.copy()
         self.reopen()
         await self.access.refresh()
+        self.assertEqual(self.members, {73})
         self.assertEqual(self.writes, [("PUT", 73)])
-        self.assertTrue(self.access.binding["legacy_seeded"])
         self.assertEqual(self.group, group)
         self.assertFalse(self.row(73)["pending"])
-        await self.access.remove(73, self.row(73)["revision"])
+
+    async def test_existing_database_requires_explicit_repository_selection(self):
+        self.config["github_url"] = "https://github.com/Different-Owner/repo-73"
         await self.access.refresh()
-        self.assertFalse(self.members)
+        self.assertEqual(self.members, set())
+        self.members.update({3, 5})
+        await self.access.refresh()
+        group = self.group.copy()
+        with self.db:
+            self.db.execute(
+                "ALTER TABLE fleet_binding ADD COLUMN legacy_repository_id INTEGER"
+            )
+            self.db.execute(
+                "ALTER TABLE fleet_binding ADD COLUMN legacy_seeded INTEGER NOT NULL DEFAULT 0"
+            )
+            self.db.execute("UPDATE fleet_binding SET legacy_repository_id=73")
+            # Repository 73 was automatically selected by the previous image.
+            # Repository 81 has a pending change explicitly requested in the UI.
+            self.db.execute(
+                "UPDATE fleet_repositories SET desired=1,pending=1 WHERE id IN (73,81)"
+            )
+        self.reopen()
+        await self.access.refresh()
+        self.assertEqual(self.group, group)
+        self.assertEqual(self.members, {3, 5, 81})
+        self.assertEqual(self.writes, [("PUT", 81)])
+        self.assertIsNone(self.row(73)["desired"])
+        self.assertFalse(self.row(73)["pending"])
+        self.assertNotIn("legacy_repository_id", self.access.binding)
+        self.assertNotIn("legacy_seeded", self.access.binding)
+        self.reopen()
+        await self.access.refresh()
+        self.assertEqual(self.writes, [("PUT", 81)])
 
     async def test_partial_reads_permissions_rate_limit_and_policy(self):
         await self.access.refresh()
@@ -256,11 +277,11 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.writes, [("PUT", 8), ("DELETE", 8), ("PUT", 2)])
 
     async def test_installation_mismatch_or_restricted_group_stops_preparation(self):
-        self.config["github_url"] = "https://github.com/Other-Org/legacy"
-        with self.assertRaisesRegex(AccessError, "differs"):
+        self.config["organization_id"] = self.org["id"] + 1
+        with self.assertRaisesRegex(AccessError, "configured organization"):
             await self.access.refresh()
         self.assertIsNone(self.group)
-        del self.config["github_url"]
+        del self.config["organization_id"]
         await self.access.refresh()
         self.assertTrue(self.access.ready)
         self.group["restricted_to_workflows"] = True

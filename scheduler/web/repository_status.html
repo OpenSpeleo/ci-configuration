@@ -6,3 +6,8 @@
 <section><h2>Enabled repositories</h2>
 <ul>{% for r in repositories if r.effective or r.pending %}<li><strong>{{ r.full_name }}</strong> · {{ 'GitHub access confirmed' if r.effective else 'Access unconfirmed' }}{% if r.reason %} · {{ r.reason }}{% endif %}{% if r.pending %} · {{ 'Addition' if r.desired else 'Removal' }} pending{% endif %}{% if not r.pending and r.desired is not none and r.desired != r.effective %} · Changed on GitHub{% endif %}{% if r.effective %} <a href="/repositories/{{ r.id }}/remove">Remove…</a>{% endif %}</li>{% else %}<li>No confirmed repositories</li>{% endfor %}</ul>
 </section>
+<section><h2>Organization pools</h2>
+{% for p in placement %}<p><strong>{{ p.pool }}</strong> · {{ 'Connected' if p.connected else 'Connecting' }}{% if p.set_id %} · group {{ p.group_id }}, scale set {{ p.set_id }}{% endif %}</p>
+{% if p.error %}<p role="alert">{{ p.error }}</p>{% endif %}
+{% if p.available_requests is defined %}<p class="note">{{ p.available_requests }} observed available · {{ p.unconfirmed_requests }} unconfirmed · {{ p.acquired_requests }} acquired · {{ p.assigned_requests }} assigned · {{ p.running_requests }} running</p>{% endif %}
+{% endfor %}</section>

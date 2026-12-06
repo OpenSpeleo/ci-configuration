@@ -226,6 +226,7 @@ async def run():
             return {
                 **state,
                 **activity.snapshot(state["slots"], state["machines"]),
+                "app_permissions_url": access.binding.get("app_permissions_url"),
                 "installation_settings_url": access.binding.get(
                     "installation_settings_url"
                 ),
@@ -281,11 +282,10 @@ async def run():
         store = Inventory("/var/lib/ospl/scheduler.db", cfg["hosts"])
         access = RepositoryAccess(http, cfg, private_key, store.db)
         placement = Placement(store, access, http, cfg, private_key)
-        store.can_issue = lambda pool: (
-            placement.state(pool)["active"] == "legacy" or access.ready
+        store.can_issue = lambda pool: access.ready
+        activity = WorkflowActivity(
+            http, cfg, private_key, lambda: access.binding.get("organization")
         )
-        activity = WorkflowActivity(http, cfg, private_key)
-        activity.organization = lambda: access.binding.get("organization")
         if setup:
             setup.inventory = store
         stack.callback(store.db.close)

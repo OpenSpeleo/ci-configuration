@@ -1,14 +1,15 @@
 # OpenSpeleo CI configuration
 
 This repository owns native Windows x64 and macOS ARM64 runner provisioning, the
-NAS cache deployment and the design for the OpenSpeleo runner scheduler.
+NAS cache deployment and the OpenSpeleo runner scheduler.
 
-| Need                                                            | Start here                                                                                                                |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Build the scheduler, qualify placement or cut over a repository | [Scheduler design and implementation plan](docs/SCHEDULER.md)                                                             |
-| Prepare a Windows host, Apple Silicon host or runner slot       | [Worker provisioning](docs/WORKERS.md)                                                                                    |
-| Install Windows build and signing dependencies                  | [PowerShell installer](scripts/setup-windows-runner.ps1)                                                                  |
-| Deploy the LAN results cache                                    | [Compose service](docker/actions-cache-server/compose.yaml) and [deployment instructions](docs/WORKERS.md#nas-deployment) |
+| Need                                                      | Start here                                                                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Grant repository access or verify native job placement    | [Repository access and native placement](docs/REPOSITORIES.md)                                                            |
+| Build the scheduler                                       | [Scheduler design and implementation plan](docs/SCHEDULER.md)                                                             |
+| Prepare a Windows host, Apple Silicon host or runner slot | [Worker provisioning](docs/WORKERS.md)                                                                                    |
+| Install Windows build and signing dependencies            | [PowerShell installer](scripts/setup-windows-runner.ps1)                                                                  |
+| Deploy the LAN results cache                              | [Compose service](docker/actions-cache-server/compose.yaml) and [deployment instructions](docs/WORKERS.md#nas-deployment) |
 
 Copy [compose.yaml](compose.yaml) to the NAS. It contains the dashboard login
 and pulls `ghcr.io/openspeleo/ci-configuration:latest`.
@@ -18,8 +19,8 @@ docker compose up -d --pull always
 ```
 
 Sign in and select **Connect GitHub**. Approve and install the app for the
-OpenSpeleo organization. The scheduler generates worker TLS credentials and
-saves the GitHub registration in the named volume.
+selected organization. The scheduler generates worker TLS credentials and saves
+the GitHub registration in the named volume.
 
 Open the live activity dashboard at `http://<NAS-IP>:8090` for queue depth,
 running jobs, host slots and recent completions.
