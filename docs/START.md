@@ -35,13 +35,15 @@ use these pools. Existing host enrollments survive a scheduler update. See the
 ### Install and manage a worker
 
 Open the dashboard at an address reachable from the worker. Under **Install a
-worker**, select **macOS & Linux** or **Windows** and copy the command. Run it
-as the CI account in a terminal on Apple Silicon macOS or Ubuntu 24.04 x64, or
-in an elevated PowerShell window on Windows x64. Enter the dashboard login when
-prompted, then the worker name and slot count. The script downloads and extracts
-the enrollment ZIP, deletes the archive, runs the installer and removes the
-temporary kit. The same command can be reused on another worker. Use an HTTPS
-dashboard address when connecting across an untrusted network.
+worker**, select **macOS & Linux** or **Windows** and copy the command. Open a
+terminal as the CI account on Apple Silicon macOS or Ubuntu 24.04 x64, or
+elevated PowerShell on Windows x64. Change to the folder where you want to keep
+the worker and run the command. The script creates an `ospl-worker` subfolder,
+downloads and extracts the ZIP there, deletes the ZIP, then runs the installer.
+Enter the dashboard login when prompted, then the worker name and slot count.
+The extracted binary and credentials stay in the folder even if installation
+fails. Use an HTTPS dashboard address when connecting across an untrusted
+network.
 
 Ubuntu installs systemd services with sudo and runs the slots as the invoking
 account. On macOS the slots start at login. Windows slots start at boot.
@@ -55,11 +57,10 @@ registration remains offline after removal, retire it in **Worker setup**. Keep
 the enrollment ZIP private. Only host-specific credentials are needed after
 installation.
 
-Run management commands with the installed executable for the CI account:
-
-- macOS: `"$HOME/Library/Application Support/OpenSpeleo/worker/ospl-worker"`
-- Linux: `"$HOME/.local/share/OpenSpeleo/worker/ospl-worker"`
-- Windows PowerShell: `& "$env:LOCALAPPDATA\OpenSpeleo\worker\ospl-worker.exe"`
+From the `ospl-worker` subfolder, use `.\ospl-worker.exe status` on Windows or
+`./ospl-worker status` on macOS and Linux. To retry an interrupted installation
+use `install` in place of `status`. Keep the folder private because it contains
+the enrollment key.
 
 | Command        | Behavior                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |

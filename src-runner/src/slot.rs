@@ -21,7 +21,11 @@ pub fn provision(root: &Path, n: u32, cfg: &Config) -> Result<()> {
     let pkg = &packages[key];
     let url = pkg["url"].as_str().context("Missing runner URL")?;
     let tmp = tempfile::NamedTempFile::new_in(root)?;
-    let mut input = ureq::get(url).call()?.into_body().into_reader();
+    let mut input = ureq::get(url)
+        .call()
+        .with_context(|| format!("Downloading the runner package from {url}"))?
+        .into_body()
+        .into_reader();
     let mut file = tmp.reopen()?;
     io::copy(&mut input, &mut file)?;
     drop(file);

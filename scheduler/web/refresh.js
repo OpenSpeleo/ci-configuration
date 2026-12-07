@@ -5,21 +5,54 @@ if (installer) {
   const feedback = document.getElementById("install-feedback");
   const hint = feedback.textContent;
   installer.addEventListener("change", () => { feedback.textContent = hint; });
-  document.getElementById("copy-install").addEventListener("click", async () => {
-    const panel = document.getElementById("install-windows").checked ? ".windows" : ".unix";
-    const code = installer.querySelector(panel + " code");
+  for (const field of installer.querySelectorAll(".install-command")) {
+    const button = field.querySelector("button");
+    const status = button.querySelector("[role=status]");
+    let reset;
+    button.addEventListener("click", async () => {
+      clearTimeout(reset);
+      try {
+        await copyCommand(field.querySelector("code").textContent);
+        feedback.textContent = hint;
+        status.textContent = "Copied";
+        button.setAttribute("aria-label", "Copied");
+      } catch {
+        feedback.textContent = "Select the command and copy it manually.";
+        status.textContent = "";
+        button.setAttribute("aria-label", "Copy command");
+        return;
+      }
+      reset = setTimeout(() => {
+        status.textContent = "";
+        button.setAttribute("aria-label", "Copy command");
+      }, 2000);
+    });
+  }
+}
+async function copyCommand(text) {
+  if (navigator.clipboard) {
     try {
-      await navigator.clipboard.writeText(code.textContent);
-      feedback.textContent = "Command copied.";
+      await navigator.clipboard.writeText(text);
+      return;
     } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      feedback.textContent = document.execCommand("copy") ? "Command copied." : "Command selected. Copy it to your clipboard.";
+      // The browser can deny clipboard access even on HTTPS.
     }
-  });
+  }
+  // LAN dashboards served over HTTP use the copy event without selecting page text.
+  let handled = false;
+  const onCopy = (event) => {
+    if (event.clipboardData) {
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      handled = true;
+    }
+  };
+  document.addEventListener("copy", onCopy);
+  try {
+    if (!document.execCommand("copy") || !handled) throw new Error("Copy unavailable");
+  } finally {
+    document.removeEventListener("copy", onCopy);
+  }
 }
 let previous = null;
 const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "long"});

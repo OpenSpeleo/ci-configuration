@@ -193,9 +193,11 @@ fn install(root: &Path) -> Result<()> {
         "host": cfg.host, "pool": cfg.pool, "slots": cfg.slots,
         "machine": machine()?, "claim": fs::read_to_string(claim_path)?,
     });
+    let enroll_url = format!("{}/v1/hosts/enroll", cfg.url);
     let cred: serde_json::Value = agent(&kit, role)?
-        .post(format!("{}/v1/hosts/enroll", cfg.url))
-        .send_json(enrollment)?
+        .post(&enroll_url)
+        .send_json(enrollment)
+        .with_context(|| format!("Enrolling worker at {enroll_url}"))?
         .body_mut()
         .read_json()?;
     for (name, key) in [("host.pem", "cert"), ("host-key.pem", "key")] {

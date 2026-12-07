@@ -1,3 +1,15 @@
+{% macro command_field(command) -%}
+<div class="install-command">
+  <pre translate="no" tabindex="0"><code>{{ command }}</code></pre>
+  <button type="button" aria-label="Copy command">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+      <rect x="8" y="8" width="12" height="13" rx="2"/>
+      <path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/>
+    </svg>
+    <span role="status"></span>
+  </button>
+</div>
+{%- endmacro %}
 <section class="worker-install" aria-labelledby="install-heading">
   <h2 id="install-heading">Install a worker</h2>
   <fieldset class="install-tabs" aria-label="Worker operating system">
@@ -5,19 +17,13 @@
     <label for="install-unix">macOS &amp; Linux</label>
     <input type="radio" name="install-os" id="install-windows">
     <label for="install-windows">Windows</label>
-    <div class="install-panel">
-      <p class="unix">Run in a terminal on the worker as the CI account.</p>
-      <p class="windows">Run in an elevated PowerShell window on the worker.</p>
-      <div class="install-command">
-        <pre class="unix" tabindex="0"><code>curl -LsSf '{{ install_origin }}/setup/install.sh' | sh</code></pre>
-        <pre class="windows" tabindex="0"><code>powershell -ExecutionPolicy ByPass -c "irm {{ install_origin }}/setup/install.ps1 | iex"</code></pre>
-        <button type="button" id="copy-install" aria-label="Copy command" title="Copy command">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-            <rect x="8" y="8" width="12" height="13" rx="2"/>
-            <path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/>
-          </svg>
-        </button>
-      </div>
+    <div class="install-panel unix">
+      <p>Run in a terminal to extract the kit into <code>./ospl-worker/</code>.</p>
+      {{ command_field("curl -LsSf '" ~ install_origin ~ "/setup/install.sh' | sh") }}
+    </div>
+    <div class="install-panel windows">
+      <p>Run in elevated PowerShell to extract the kit into <code>.\ospl-worker\</code>.</p>
+      {{ command_field('powershell -ExecutionPolicy ByPass -c "irm ' ~ install_origin ~ '/setup/install.ps1 | iex"') }}
     </div>
   </fieldset>
   <p class="note" id="install-feedback" role="status">Sign in with your dashboard credentials when prompted.</p>
