@@ -50,8 +50,8 @@ paths under `%USERPROFILE%\.ospl-jobs` for checkouts, build outputs, and
 temporary caches. The worker clears the slot workspace between jobs. Use the
 provisioned Python and build tools already installed on the workers.
 
-After removing a worker locally, wait for its heartbeat to expire (30 seconds).
-In **Worker setup**, click **Remove offline registration** for the old machine
+For a previous manual removal, wait for the heartbeat to expire (30 seconds). In
+**Worker setup**, click **Remove offline registration** for the old machine
 name. This clears its saved name, hardware binding, and ownership claim on the
 NAS. Run the platform installer again to enroll it using the same name.
 
@@ -70,25 +70,25 @@ without updating, run `./start.sh shutdown` on macOS or `.\start.cmd shutdown`
 on Windows. Shutdown works offline and keeps registration and autostart. Slots
 start again at the next macOS login or Windows boot.
 
-### Clean and restart a Windows worker
+### Uninstall the runners on one machine
 
-On the affected PC, run `.\start.cmd cleanup` in elevated PowerShell as the CI
-user, from the extracted Windows Runner folder. Registered slots use the
-authenticated updater. If the tasks have disappeared, cleanup prompts for the
-original machine name and process count, recovers its saved enrollment, and
-installs fresh slots from the extracted bundle.
+Run `.\start.cmd uninstall` in elevated PowerShell on Windows or
+`./start.sh uninstall` on macOS as the CI account. The command immediately stops
+the account's OpenSpeleo slot services and their job processes. It unregisters
+startup tasks or LaunchAgents, retires the host names on the NAS, and removes
+installed bundles, host keys, claims, slot logs, job trees and interrupted
+replacement directories. Running jobs are interrupted. Uninstall does not prompt
+for a machine name or start a replacement.
 
-An interrupted update can leave one or more `.replacing-<transaction>-<machine>`
-directories beside the installation. Cleanup keeps these until every replacement
-slot has received a fresh heartbeat acknowledgement. It then removes the saved
-directories for the recovered registration(s), including long and read-only
-paths. On failure, keep the backups for the next attempt. Machine-wide build
-tools and remote caches survive cleanup.
-
-An outstanding lease blocks ordinary cleanup. Use `.\start.cmd cleanup --force`
-to interrupt jobs on a registered worker or clear a stale lease after its tasks
-are gone. With missing tasks, a surviving worker process must exit first. Verify
-the affected machine's own row in **Connected machines** shows all slots online.
+Deploy the scheduler with the host deregistration endpoint before uninstalling.
+A worker can retire only its own registration using its client certificate, or
+its original platform enrollment kit and secret host claim. The scheduler
+revokes the old identity and releases capacity even if an interrupted job left a
+reservation. GitHub job history and machine-wide build tools are retained. If
+the NAS is unavailable or rejects deregistration, the command completes local
+removal, exits with an error, and identifies registrations to check under
+**Worker setup**. Keep a generic platform ZIP to enroll again with a fresh
+identity. A personalized ZIP must be downloaded again after uninstall.
 
 For an older installation, save the current
 [macOS launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.sh)

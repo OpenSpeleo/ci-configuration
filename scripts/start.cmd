@@ -1,8 +1,8 @@
 @echo off
 setlocal
 if /i "%~1"=="update" goto update
-if /i "%~1"=="cleanup" goto cleanup
 if /i "%~1"=="shutdown" goto shutdown
+if /i "%~1"=="uninstall" goto uninstall
 if not "%~1"=="" goto usage
 python "%~dp0install-scheduled-host.py"
 if errorlevel 1 (
@@ -13,15 +13,9 @@ if errorlevel 1 (
 )
 exit /b 0
 
-:cleanup
-if not "%~3"=="" goto usage
-if not "%~2"=="" if not "%~2"=="--force" goto usage
-if not exist "%~dp0install-scheduled-host.py" (
-    echo Cleanup needs the extracted Windows Runner folder containing worker.json.
-    exit /b 1
-)
-set "OSPL_UPDATE_LAUNCHER=%~f0"
-python "%~dp0install-scheduled-host.py" --cleanup %~2
+:uninstall
+if not "%~2"=="" goto usage
+python "%~dp0update-worker.py" uninstall
 exit /b %errorlevel%
 
 :shutdown
@@ -54,5 +48,5 @@ if exist "%~dp0update-worker.py" (
 )
 
 :usage
-echo Usage: start.cmd [update [--force] ^| cleanup [--force] ^| shutdown]
+echo Usage: start.cmd [update [--force] ^| shutdown ^| uninstall]
 exit /b 2

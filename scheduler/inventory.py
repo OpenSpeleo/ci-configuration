@@ -1,5 +1,6 @@
 """Persistent runner reservations and observed GitHub job history."""
 
+import hmac
 import re
 import sqlite3
 import time
@@ -76,14 +77,10 @@ class Inventory:
         ):
             raise ValueError("Invalid host inventory")
         old = self.hosts.get(name)
-        if claim and old and not authenticated:
-            owner = self.db.execute(
-                "SELECT digest FROM host_claims WHERE host=?", (name,)
-            ).fetchone()
-            if not owner or owner[0] != claim:
-                raise ValueError(
-                    "This machine name is already registered on the scheduler. After uninstalling the old worker, remove its offline registration in the dashboard under Worker setup, then retry with the same name."
-                )
+        if claim and old and not authenticated and not self.owns_claim(name, claim):
+            raise ValueError(
+                "This machine name is already registered on the scheduler. After uninstalling the old worker, remove its offline registration in the dashboard under Worker setup, then retry with the same name."
+            )
         if old and old["pool"] != pool:
             raise ValueError("This name is already used on another platform.")
         if (
@@ -159,6 +156,12 @@ class Inventory:
                 "INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host)
             )
 
+    def owns_claim(self, host, digest):
+        row = self.db.execute(
+            "SELECT digest FROM host_claims WHERE host=?", (host,)
+        ).fetchone()
+        return bool(row and hmac.compare_digest(row[0], digest))
+
     def certificate_name(self, host):
         row = self.db.execute(
             "SELECT identity FROM host_epochs WHERE host=?", (host,)
@@ -190,7 +193,18 @@ class Inventory:
             raise ValueError(
                 "Stop the worker and wait for its last heartbeat and job to clear."
             )
+        self.unregister(host)
+
+    def unregister(self, host, *, machine=None):
+        """Retire a stopped worker and revoke its previous certificate identity."""
         with self.db:
+            if (
+                machine is not None
+                and self.db.execute(
+                    "SELECT 1 FROM machines WHERE host=?", (host,)
+                ).fetchone()
+            ):
+                self.bind_machine(machine, host, self.hosts[host]["pool"])
             self._remove_registration(host)
         old = self.hosts.pop(host)
         self.capacity[old["pool"]] -= old["slots"]

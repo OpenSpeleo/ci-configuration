@@ -280,79 +280,86 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(state.strip(), "Ready")
 
-                # Reproduce stopped services with an abandoned job and a deep,
-                # read-only Cargo source file under the former workspace layout.
+                # One slot task survived a failed replacement and one vanished.
+                # Both the old registration and its crash backup must disappear.
                 machine = root / "OpenSpeleo/scheduler" / host
-                slot = machine / "slots/1"
-                marker = slot / ".scheduler-lease"
-                marker.write_text("interrupted-job")
-                workspace = slot / "current-job"
-                deep = workspace / ("a" * 100) / ("b" * 100) / "source.rs"
+                deep = (
+                    machine
+                    / "slots/1/current-job"
+                    / ("a" * 100)
+                    / ("b" * 100)
+                    / "source.rs"
+                )
                 deep.parent.mkdir(parents=True)
                 deep.touch()
                 deep.chmod(0o444)
-                claim = (machine / "enrollment-claim").read_bytes()
-                interrupted = machine.with_name(f".replacing-{uuid4().hex}-{host}")
-                sibling = machine.with_name(f".replacing-{uuid4().hex}-{host}-other")
-                sibling.mkdir()
-                for args in ([], ["--force"]):
-                    if args:
-                        # Power loss after unregistering both tasks and renaming
-                        # the installation, before either replacement task exists.
-                        for n in (1, 2):
-                            await asyncio.to_thread(
-                                subprocess.run,
-                                [
-                                    "schtasks.exe",
-                                    "/Delete",
-                                    "/TN",
-                                    f"org.openspeleo.scheduler.{host}.{n}",
-                                    "/F",
-                                ],
-                                check=True,
-                                capture_output=True,
-                            )
-                        machine.rename(interrupted)
-                        machine.mkdir()  # Partially created replacement.
-                    recover = await asyncio.create_subprocess_exec(
+                (machine / "slots/1/.scheduler-lease").write_text("abandoned")
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "schtasks.exe",
+                        "/Delete",
+                        "/TN",
+                        f"org.openspeleo.scheduler.{host}.1",
+                        "/F",
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+                backup = machine.with_name(f".replacing-{uuid4().hex}-{host}")
+                backup.mkdir()
+                (machine / "slots/1").rename(backup / "abandoned-slot")
+                # Verify uninstall actually stops a running supervisor too.
+                started = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        (
+                            f"$t=Get-ScheduledTask -TaskName 'org.openspeleo.scheduler.{host}.2'; "
+                            "$since=[datetime]::UtcNow; $t | Start-ScheduledTask; "
+                            "$beat=Join-Path $t.Actions[0].WorkingDirectory '.scheduler-heartbeat'; "
+                            "for ($i=0; $i -lt 30; $i++) { "
+                            "if ((Get-Item -LiteralPath $beat -ErrorAction SilentlyContinue).LastWriteTimeUtc -gt $since) { exit 0 }; "
+                            "Start-Sleep -Seconds 1 }; exit 1"
+                        ),
+                    ],
+                    capture_output=True,
+                )
+                self.assertEqual(started.returncode, 0, started.stderr)
+                profile = root / "isolated profile"
+                (profile / ".ospl-jobs/abandoned").mkdir(parents=True)
+                store.configure("unrelated", config["pool"], 1)
+                for _ in range(2):
+                    uninstall = await asyncio.create_subprocess_exec(
                         "cmd.exe",
                         "/d",
                         "/c",
                         "start.cmd",
-                        "cleanup",
-                        *args,
+                        "uninstall",
                         cwd=updater.parent,
                         env={
                             **os.environ,
                             "LOCALAPPDATA": str(root),
+                            "USERPROFILE": str(profile),
                             "PATH": str(Path(sys.executable).parent)
                             + os.pathsep
                             + os.environ["PATH"],
                         },
-                        stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                     )
                     output, _ = await asyncio.wait_for(
-                        recover.communicate(
-                            (host + "\r\n2\r\n").encode() if args else None
-                        ),
-                        timeout=180,
+                        uninstall.communicate(), timeout=120
                     )
-                    if not args:
-                        self.assertNotEqual(recover.returncode, 0)
-                        self.assertIn(b"A worker still owns a local job", output)
-                        self.assertTrue(deep.is_file())
-                    else:
-                        self.assertEqual(
-                            recover.returncode, 0, output.decode(errors="replace")
-                        )
-                        self.assertIn(b"all 2 slots received a heartbeat", output)
-                self.assertFalse(interrupted.exists())
-                self.assertTrue(sibling.is_dir())
-                self.assertFalse(marker.exists())
-                self.assertFalse(workspace.exists())
-                self.assertEqual((machine / "enrollment-claim").read_bytes(), claim)
+                    self.assertEqual(
+                        uninstall.returncode, 0, output.decode(errors="replace")
+                    )
+                    self.assertEqual(set(store.hosts), {"unrelated"})
+                    self.assertFalse(machine.parent.exists())
+                    self.assertFalse((profile / ".ospl-jobs").exists())
+                    self.assertTrue((updater.parent / "enroll.pem").is_file())
             finally:
                 if "alias" in locals():
                     for cmd in ("/End", "/Delete"):

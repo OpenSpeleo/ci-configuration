@@ -28,7 +28,49 @@ PREFIX = "org.openspeleo.scheduler."
 WINDOWS = os.name == "nt"
 
 
-def installations():
+@contextmanager
+def maintenance():
+    """Exclude another install, update or uninstall while services are being replaced."""
+    if WINDOWS:
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateMutexW
+        create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+        create.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        ctypes.set_last_error(0)
+        handle = create(None, False, r"Global\OpenSpeleoWorkerMaintenance")
+        error = ctypes.get_last_error()
+        if not handle:
+            raise ctypes.WinError(error)
+        try:
+            if error == 183:  # ERROR_ALREADY_EXISTS
+                raise SystemExit("Another worker maintenance command is running.")
+            yield
+        finally:
+            kernel.CloseHandle(handle)
+    else:
+        if platform.system() != "Darwin":
+            raise SystemExit("Run this on the Windows or macOS worker.")
+        import fcntl
+
+        folder = Path.home() / "Library/Application Support/OpenSpeleo"
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit(
+                    "Another worker maintenance command is running."
+                ) from None
+            yield
+        finally:
+            os.close(fd)
+
+
+def installations(*, uninstall=False):
     """Discover credentials and scheduler addresses from registered slot actions."""
     if WINDOWS:
         if not ctypes.windll.shell32.IsUserAnAdmin():
@@ -37,15 +79,21 @@ def installations():
             )
         command = (
             "$ErrorActionPreference='Stop'; "
+            "$who=[Security.Principal.WindowsIdentity]::GetCurrent(); "
             "$tasks=@(Get-ScheduledTask | Where-Object { $_.TaskName -like 'org.openspeleo.scheduler.*' } | "
-            "ForEach-Object { @{ name=$_.TaskName; args=$_.Actions[0].Arguments } }); "
+            "ForEach-Object { @{ name=$_.TaskName; args=$_.Actions[0].Arguments; root=$_.Actions[0].WorkingDirectory; own=($_.Principal.UserId -in @($who.Name,$who.User.Value)) } }); "
             "ConvertTo-Json -InputObject $tasks -Compress"
         )
         raw = subprocess.check_output(
             ["powershell.exe", "-NoProfile", "-Command", command], text=True
         )
         tasks = [
-            (r["name"], [v.strip('"') for v in shlex.split(r["args"], posix=False)])
+            (
+                r["name"],
+                [v.strip('"') for v in shlex.split(r["args"] or "", posix=False)],
+                r["root"],
+                r["own"],
+            )
             for r in json.loads(raw)
         ]
         folder = Path(os.environ["LOCALAPPDATA"])
@@ -54,30 +102,82 @@ def installations():
             raise SystemExit("Run this on the Windows or macOS worker.")
         tasks = []
         for path in (Path.home() / "Library/LaunchAgents").glob(PREFIX + "*.plist"):
-            record = plistlib.loads(path.read_bytes())
-            tasks.append((record["Label"], record["ProgramArguments"]))
+            if uninstall:
+                tasks.append((path.stem, [], "", True))
+                try:
+                    record = plistlib.loads(path.read_bytes())
+                except (plistlib.InvalidFileException, ValueError):
+                    continue
+                if record.get("Label") == path.stem:
+                    tasks[-1] = (
+                        path.stem,
+                        record.get("ProgramArguments", []),
+                        "",
+                        True,
+                    )
+            else:
+                record = plistlib.loads(path.read_bytes())
+                tasks.append((record["Label"], record["ProgramArguments"], "", True))
+        if uninstall:
+            known = {label for label, _, _, _ in tasks}
+            for row in subprocess.check_output(
+                ["launchctl", "list"], text=True
+            ).splitlines():
+                label = row.split()[-1]
+                if label.startswith(PREFIX) and label not in known:
+                    tasks.append((label, [], "", True))
         folder = Path.home() / "Library/Application Support"
     hosts = {}
     other_profile = []
-    for label, args in sorted(tasks):
+    for label, args, working_dir, same_user in sorted(tasks):
         match = re.fullmatch(re.escape(PREFIX) + r"([a-z0-9-]+)\.[0-9]+", label)
         if not match:
             continue
         host = match[1]
         base = folder / "OpenSpeleo/scheduler" / host
-        cert, key, ca = (
-            Path(args[args.index(flag) + 1]) for flag in ("--cert", "--key", "--ca")
-        )
-        if not cert.resolve().is_relative_to((base / "bundles").resolve()):
+        try:
+            credentials = tuple(
+                Path(args[args.index(flag) + 1]) for flag in ("--cert", "--key", "--ca")
+            )
+            url = args[args.index("--url") + 1]
+        except (ValueError, IndexError):
+            if not uninstall:
+                raise
+            credentials, url = (), ""
+        if not (
+            (
+                credentials
+                and credentials[0]
+                .resolve()
+                .is_relative_to((base / "bundles").resolve())
+            )
+            or (
+                uninstall
+                and (
+                    same_user
+                    or (
+                        working_dir
+                        and Path(working_dir).resolve().is_relative_to(base.resolve())
+                    )
+                )
+            )
+        ):
             other_profile.append(label)
             continue
+        if url and not url.startswith("https://"):
+            raise ValueError("Worker requires an HTTPS scheduler address")
         if host not in hosts:
-            url = args[args.index("--url") + 1]
-            if not url.startswith("https://"):
-                raise ValueError("Worker requires an HTTPS scheduler address")
             hosts[host] = (base, url.rstrip("/"), [], [])
-        hosts[host][2].append((cert, key, ca))
+        if credentials:
+            hosts[host][2].append(credentials)
         hosts[host][3].append(label)
+    if uninstall:
+        if other_profile:
+            raise SystemExit(
+                "Run uninstall under the Windows account owning tasks: "
+                + ", ".join(other_profile)
+            )
+        return hosts
     if not hosts:
         if WINDOWS:
             if other_profile:
@@ -87,7 +187,7 @@ def installations():
                     + ". Open elevated PowerShell as their Task Scheduler Run As user."
                 )
             raise SystemExit(
-                "No OpenSpeleo slot tasks are registered on this PC. Run start.cmd cleanup "
+                "No OpenSpeleo slot tasks are registered on this PC. Run start.cmd uninstall "
                 "from the extracted Windows Runner bundle as the CI user in elevated PowerShell."
             )
         raise SystemExit("No installed workers found for this account.")
@@ -175,6 +275,10 @@ def worker_processes(hosts, processes):
                 cmd = os.path.normcase(command)
                 if supervisor in cmd and "--root" in cmd and root in cmd:
                     selected.add(pid)
+    return process_tree(selected, processes)
+
+
+def process_tree(selected, processes):
     while (
         descendants := {
             pid for pid, (parent, _, _) in processes.items() if parent in selected
@@ -189,6 +293,16 @@ def shutdown(hosts):
     """Stop this account's installed slots and any job children that survive service stop."""
     tracked = worker_processes(hosts, process_snapshot())
     stop_slots([label for _, _, _, labels in hosts.values() for label in labels])
+    terminate_processes(tracked)
+    for base, _, _, _ in hosts.values():
+        for marker in (base / "slots").glob("*/.scheduler-lease"):
+            marker.unlink(missing_ok=True)
+    print(
+        "Stopped worker services and active jobs on " + ", ".join(sorted(hosts)) + "."
+    )
+
+
+def terminate_processes(tracked):
     deadline = time.monotonic() + 30
     while tracked:
         current = process_snapshot()
@@ -214,12 +328,6 @@ def shutdown(hosts):
                 except ProcessLookupError:
                     pass
         time.sleep(0.2)
-    for base, _, _, _ in hosts.values():
-        for marker in (base / "slots").glob("*/.scheduler-lease"):
-            marker.unlink(missing_ok=True)
-    print(
-        "Stopped worker services and active jobs on " + ", ".join(sorted(hosts)) + "."
-    )
 
 
 @contextmanager
@@ -392,6 +500,10 @@ def canonical_host(hosts):
     )
 
 
+def machine_id(bundle):
+    return runpy.run_path(str(bundle / "worker-machine.py"))["machine_id"]()
+
+
 def update(hosts, *, force=False):
     host = canonical_host(hosts)
     base, url, _, labels = hosts[host]
@@ -432,9 +544,7 @@ def update(hosts, *, force=False):
                 if path.read_bytes() != latest_launcher:
                     publish(path, latest_launcher)
             archive.extractall(temp)
-            machine = runpy.run_path(str(Path(temp) / "worker-machine.py"))[
-                "machine_id"
-            ]()
+            machine = machine_id(Path(temp))
             if not force and any(
                 any((v[0] / "slots").glob("*/.scheduler-lease")) for v in hosts.values()
             ):
@@ -464,6 +574,7 @@ def update(hosts, *, force=False):
                     [sys.executable, str(Path(temp) / "install-scheduled-host.py")],
                     check=True,
                     timeout=300,
+                    env={**os.environ, "OSPL_REPLACEMENT_CHILD": "1"},
                 )
                 if not WINDOWS:
                     beats = [
@@ -509,9 +620,185 @@ def restore_directory(directory, old, remove_tree):
     old.rename(directory)
 
 
+def uninstall_processes(state, jobs, processes):
+    """Include detached job listeners as well as the supervisor's process tree."""
+    state_prefix, jobs_prefix = (
+        os.path.normcase(str(path) + os.sep) for path in (state, jobs)
+    )
+    roots = set()
+    for pid, (_, _, command) in processes.items():
+        cmd = os.path.normcase(command)
+        supervisor = re.match(
+            r'^"?(?:.*[/\\])?python(?:w|[0-9.t]*)(?:\.exe)?"?\s+(?:-u\s+)?"?'
+            + re.escape(state_prefix),
+            cmd,
+            re.IGNORECASE,
+        )
+        if cmd.lstrip('"').startswith((jobs_prefix, state_prefix)) or (
+            supervisor and "run-scheduled-slot.py" in cmd and "--root" in cmd
+        ):
+            roots.add(pid)
+    return process_tree(roots, processes)
+
+
+def retire_registration(name, url, candidates, claims, launcher, machine):
+    if not url.startswith("https://"):
+        raise ValueError("Missing HTTPS scheduler address")
+    attempts = [(cert, key, ca, "") for cert, key, ca in candidates]
+    kit = launcher / "enroll.pem"
+    attempts.extend(
+        (kit, kit.with_name("enroll-key.pem"), launcher / "server-ca.pem", claim)
+        for claim in (claims or [""])
+    )
+    last_error = "Missing host credentials or enrollment kit"
+    for cert, key, ca, claim in attempts:
+        if not cert.is_file() or not key.is_file():
+            continue
+        try:
+            tls = ssl.create_default_context(
+                cafile=str(ca if ca.is_file() else launcher / "server-ca.pem")
+            )
+            tls.load_cert_chain(cert, key)
+        except OSError as exc:
+            last_error = str(exc)
+            continue
+        request = urllib.request.Request(
+            url.rstrip("/") + "/v1/hosts/" + name + "/registration",
+            method="DELETE",
+            headers={
+                "X-Worker-Machine": machine,
+                **({"X-Worker-Claim": claim} if claim else {}),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, context=tls, timeout=15) as response:
+                if response.status != 204:
+                    raise ValueError(f"Unexpected scheduler response {response.status}")
+                return
+        except urllib.error.HTTPError as exc:
+            if exc.code != 403:
+                raise
+            last_error = "Scheduler refused these credentials (403)"
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, ssl.SSLError):
+                raise
+            last_error = str(exc.reason)
+    raise ValueError(last_error)
+
+
+def uninstall():
+    hosts = installations(uninstall=True)
+    launcher = Path(__file__).resolve().parent
+    config_file = launcher / "worker.json"
+    try:
+        config = json.loads(config_file.read_text()) if config_file.is_file() else {}
+        if not isinstance(config, dict):
+            config = {}
+    except (OSError, ValueError):
+        config = {}  # Service definitions can still identify the scheduler.
+    state = (
+        Path(os.environ["LOCALAPPDATA"])
+        if WINDOWS
+        else Path.home() / "Library/Application Support"
+    ) / "OpenSpeleo/scheduler"
+    jobs = (
+        Path.home() / ".ospl-jobs"
+        if WINDOWS
+        else Path("/private/tmp") / f"openspeleo-jobs-{os.getuid()}"
+    )
+    for path in (state, jobs):
+        if path.resolve() != path or path.is_symlink() or launcher.is_relative_to(path):
+            raise ValueError(f"Unsafe uninstall directory: {path}")
+    # Everything under these dedicated roots belongs to this account's slots.
+    # Recover names and credentials even after the updater removed its services.
+    names = {}
+    for directory in state.glob("*"):
+        match = re.fullmatch(
+            r"(?:\.replacing-[a-f0-9]{32}-)?([a-z0-9][a-z0-9-]{0,62})", directory.name
+        )
+        if match and directory.is_dir() and directory.resolve() == directory:
+            names.setdefault(match[1], []).append(directory)
+    for name in hosts:
+        names.setdefault(name, [])
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", str(config.get("host", ""))):
+        names.setdefault(config["host"], [])
+
+    labels = [label for _, _, _, labels in hosts.values() for label in labels]
+    tracked = uninstall_processes(state, jobs, process_snapshot())
+    stop_replacements(labels)
+    if not WINDOWS:
+        for label in labels:
+            (Path.home() / "Library/LaunchAgents" / (label + ".plist")).unlink(
+                missing_ok=True
+            )
+    tracked.update(uninstall_processes(state, jobs, process_snapshot()))
+    terminate_processes(tracked)
+    if uninstall_processes(state, jobs, process_snapshot()) or installations(
+        uninstall=True
+    ):
+        raise RuntimeError(
+            "A worker service or runner is still active. Run uninstall again."
+        )
+    failures = []
+    machine = None
+    for name, directories in names.items():
+        _, url, credentials, _ = hosts.get(name, (None, "", [], []))
+        candidates, claims = list(credentials), []
+        if config.get("host") == name:
+            candidates.append(
+                tuple(
+                    launcher / f for f in ("host.pem", "host-key.pem", "server-ca.pem")
+                )
+            )
+        for directory in directories:
+            for cert in (directory / "bundles").glob("*/host.pem"):
+                candidates.append(
+                    (
+                        cert,
+                        cert.with_name("host-key.pem"),
+                        cert.with_name("server-ca.pem"),
+                    )
+                )
+            claim = directory / "enrollment-claim"
+            if claim.is_file() and claim.resolve() == claim:
+                value = claim.read_bytes()[:65].strip()
+                if re.fullmatch(rb"[a-f0-9]{64}", value):
+                    claims.append(value.decode("ascii"))
+        try:
+            if machine is None:
+                machine = machine_id(launcher)
+            retire_registration(
+                name,
+                url or config.get("url", ""),
+                candidates,
+                claims,
+                launcher,
+                machine,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            failures.append(f"{name}: {exc}")
+    remove = runpy.run_path(str(launcher / "run-scheduled-slot.py"))["remove_job_tree"]
+    remove(jobs)
+    remove(state)
+    if config.get("host") or (launcher / "host-key.pem").exists():
+        for path in ("host.pem", "host-key.pem", "worker.json"):
+            (launcher / path).unlink(missing_ok=True)
+    print(
+        "Uninstalled local worker services, jobs, credentials and workspaces.",
+        flush=True,
+    )
+    if failures:
+        raise SystemExit(
+            "NAS registrations still require verification in dashboard Worker setup: "
+            + "; ".join(failures)
+        )
+    if names:
+        print("Retired NAS registrations: " + ", ".join(sorted(names)) + ".")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["shutdown"])
+    parser.add_argument("command", nargs="?", choices=["shutdown", "uninstall"])
     parser.add_argument(
         "--force",
         action="store_true",
@@ -519,10 +806,13 @@ def main():
     )
     args = parser.parse_args()
     try:
-        if args.command == "shutdown":
-            shutdown(installations())
-        else:
-            update(installations(), force=args.force)
+        with maintenance():
+            if args.command == "uninstall":
+                uninstall()
+            elif args.command == "shutdown":
+                shutdown(installations())
+            else:
+                update(installations(), force=args.force)
     except urllib.error.HTTPError as exc:
         raise SystemExit(
             f"Scheduler returned {exc.code}: {exc.read().decode()}"

@@ -135,6 +135,26 @@ def agent_app(store, identities=None, worker_zip=None):
             store.end_update(host, owner)
             raise
 
+    async def unregister(request):
+        host = request.match_info["host"]
+        peer = peer_name(request)
+        if host not in store.hosts:
+            return web.Response(status=204)
+        if peer != host:
+            # Missing services can leave only the enrollment claim and the platform kit.
+            claim = request.headers.get("X-Worker-Claim", "")
+            if peer != "enroll." + store.hosts[host]["pool"] or not re.fullmatch(
+                "[a-f0-9]{64}", claim
+            ):
+                raise web.HTTPForbidden()
+            if not store.owns_claim(host, hashlib.sha256(claim.encode()).hexdigest()):
+                raise web.HTTPForbidden()
+        try:
+            store.unregister(host, machine=request.headers.get("X-Worker-Machine", ""))
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc)) from None
+        return web.Response(status=204)
+
     async def sync(request):
         host = peer_name(request)
         if host.startswith("enroll.") or host not in store.hosts:
@@ -179,6 +199,7 @@ def agent_app(store, identities=None, worker_zip=None):
         app.router.add_patch("/v1/hosts/update", update)
     if identities:
         app.router.add_post("/v1/hosts/enroll", enroll)
+        app.router.add_delete(r"/v1/hosts/{host:[a-z0-9-]+}/registration", unregister)
     app.router.add_post("/v1/slots/sync", sync)
     return app
 
