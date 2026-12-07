@@ -18,11 +18,11 @@ local Rust mTLS scheduler fixture, including forced updates and rollback. Run
 `cargo test --locked --test native_worker -- --ignored` on a host with native
 service management access. CI runs this test on each supported platform.
 
-CI runs the native build and service lifecycle tests on Windows x64, Apple
-Silicon macOS and Ubuntu 24.04 x64. It stages the three artifacts under
-`worker-binaries/<pool>/` before building the scheduler image. For a local
-scheduler image build, populate those directories with the corresponding native
-builds first.
+CI runs the native build and service lifecycle tests on GitHub's
+`windows-latest`, `macos-latest` and `ubuntu-latest` runners. It stages the
+three artifacts under `worker-binaries/<pool>/` before building the scheduler
+image. For a local scheduler image build, populate those directories with the
+corresponding native builds first.
 
 Copy the command for your platform under **Install a worker** on the dashboard.
 It downloads the enrollment kit and runs the native installer. See the

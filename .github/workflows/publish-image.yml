@@ -54,13 +54,13 @@ jobs:
       fail-fast: false
       matrix: &worker-platforms
         include:
-          - os: windows-2025
+          - os: windows-latest
             pool: ospl-windows-x64
             binary: ospl-worker.exe
-          - os: macos-15
+          - os: macos-latest
             pool: ospl-macos-arm64
             binary: ospl-worker
-          - os: ubuntu-24.04
+          - os: ubuntu-latest
             pool: ospl-linux-x64
             binary: ospl-worker
     runs-on: ${{ matrix.os }}
