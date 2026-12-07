@@ -70,6 +70,26 @@ without updating, run `./start.sh shutdown` on macOS or `.\start.cmd shutdown`
 on Windows. Shutdown works offline and keeps registration and autostart. Slots
 start again at the next macOS login or Windows boot.
 
+### Clean and restart a Windows worker
+
+On the affected PC, run `.\start.cmd cleanup` in elevated PowerShell as the CI
+user, from the extracted Windows Runner folder. Registered slots use the
+authenticated updater. If the tasks have disappeared, cleanup prompts for the
+original machine name and process count, recovers its saved enrollment, and
+installs fresh slots from the extracted bundle.
+
+An interrupted update can leave one or more `.replacing-<transaction>-<machine>`
+directories beside the installation. Cleanup keeps these until every replacement
+slot has received a fresh heartbeat acknowledgement. It then removes the saved
+directories for the recovered registration(s), including long and read-only
+paths. On failure, keep the backups for the next attempt. Machine-wide build
+tools and remote caches survive cleanup.
+
+An outstanding lease blocks ordinary cleanup. Use `.\start.cmd cleanup --force`
+to interrupt jobs on a registered worker or clear a stale lease after its tasks
+are gone. With missing tasks, a surviving worker process must exit first. Verify
+the affected machine's own row in **Connected machines** shows all slots online.
+
 For an older installation, save the current
 [macOS launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.sh)
 or

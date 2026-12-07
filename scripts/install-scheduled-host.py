@@ -1,5 +1,6 @@
 """Install a downloaded host bundle for the current runner account."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
@@ -34,12 +36,70 @@ def prompt_machine():
         print("Enter a number from 1 to 64.")
 
 
-def enroll(cfg, base):
+def replacement_backups(base):
+    """Find completed rename operations for exactly this machine."""
+    pattern = re.compile(r"\.replacing-[a-f0-9]{32}-" + re.escape(base.name))
+    return sorted(
+        (
+            p
+            for p in base.parent.glob(".replacing-*")
+            if pattern.fullmatch(p.name) and p.is_dir() and p.resolve() == p
+        ),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+
+
+def stage_recovery(base, processes, force):
+    """Keep the previous enrollment and files available until the new slots connect."""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", base.name):
+        raise SystemExit(f"Invalid machine name: {base.name}")
+    if base.resolve() != base:
+        raise SystemExit(f"Refusing redirected worker directory: {base}")
+    backups = replacement_backups(base)
+    paths = [base, *backups]
+    # Without tasks, there is no reliable process tree to stop. Never replace
+    # files beneath a surviving supervisor or disposable job listener.
+    roots = [
+        os.path.normcase(str(p) + os.sep) for p in (*paths, Path.home() / ".ospl-jobs")
+    ]
+    for pid, (_, _, command) in processes.items():
+        if pid == os.getpid():
+            continue
+        cmd = os.path.normcase(command)
+        if any(root in cmd for root in roots) or re.search(
+            r'(?:^|[\\/ ])(?:update-worker|install-scheduled-host)\.py(?:[" ]|$)', cmd
+        ):
+            raise SystemExit(
+                f"Worker process {pid} is still running. Wait for it to exit before cleanup."
+            )
+    if not force and any(
+        marker for p in paths for marker in p.glob("slots/*/.scheduler-lease")
+    ):
+        raise SystemExit(
+            "A local job lease remains. Confirm the job has ended and run cleanup --force."
+        )
+    if base.exists():
+        backup = base.with_name(f".replacing-{uuid.uuid4().hex}-{base.name}")
+        base.rename(backup)
+        backups.insert(0, backup)
+    return backups
+
+
+def enroll(cfg, base, backups=()):
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = base / "enrollment-claim"
     try:
         with path.open("x") as stream:
-            stream.write(secrets.token_hex(32))
+            for backup in backups:
+                saved = backup / "enrollment-claim"
+                if saved.is_file() and saved.resolve() == saved:
+                    claim = saved.read_text().strip()
+                    if re.fullmatch(r"[0-9a-f]{64}", claim):
+                        stream.write(claim)
+                        break
+            else:
+                stream.write(secrets.token_hex(32))
     except FileExistsError:
         pass
     tls = ssl.create_default_context(cafile=str(SOURCE / "server-ca.pem"))
@@ -60,7 +120,11 @@ def enroll(cfg, base):
         if exc.code == 409:
             # An earlier personalized ZIP installed a host identity before claims existed.
             for previous in sorted(
-                (base / "bundles").glob("*/host.pem"),
+                (
+                    cert
+                    for directory in (base, *backups)
+                    for cert in (directory / "bundles").glob("*/host.pem")
+                ),
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             ):
@@ -128,7 +192,7 @@ def registered_names(windows):
     )
 
 
-def install():
+def install(*, cleanup=False, force=False):
     cfg = json.loads((SOURCE / "worker.json").read_text())
     windows = os.name == "nt"
     expected = "ospl-windows-x64" if windows else "ospl-macos-arm64"
@@ -150,6 +214,26 @@ def install():
             winreg.SetValueEx(filesystem, "LongPathsEnabled", 0, winreg.REG_DWORD, 1)
     else:
         os.umask(0o077)
+    if cleanup:
+        if not windows:
+            raise SystemExit("This cleanup command requires Windows.")
+        updater = runpy.run_path(str(SOURCE / "update-worker.py"))
+        if registered_names(windows):
+            hosts = updater["installations"]()
+            old = [
+                p for base, _, _, _ in hosts.values() for p in replacement_backups(base)
+            ]
+            updater["update"](hosts, force=force)
+            remove = runpy.run_path(str(SOURCE / "run-scheduled-slot.py"))[
+                "remove_job_tree"
+            ]
+            for backup in old:
+                remove(backup)
+            return
+        if cfg.get("replacement") or cfg.get("upgrade_client"):
+            raise SystemExit(
+                "Use the extracted Windows Runner enrollment ZIP to restore missing tasks."
+            )
     starter = "host" not in cfg
     if starter:
         cfg["host"], cfg["slots"] = prompt_machine()
@@ -173,10 +257,17 @@ def install():
         raise SystemExit(
             "The updater itself has been upgraded. Run the same update command again to replace the machine registration."
         )
+    backups = []
+    if cleanup:
+        backups = stage_recovery(base, updater["process_snapshot"](), force)
+        print(
+            f"Rebuilding {base.name} with {len(backups)} saved installation(s).",
+            flush=True,
+        )
     # Give each set of credentials its own location so issuing a new bundle
     # cannot partially overwrite a certificate/key pair used by another process.
     cert, key = (
-        enroll(cfg, base)
+        enroll(cfg, base, backups)
         if not cfg.get("replacement")
         else (
             (SOURCE / "host.pem").read_bytes(),
@@ -314,6 +405,20 @@ def install():
             },
         )
 
+    if backups:
+        remove = runpy.run_path(str(SOURCE / "run-scheduled-slot.py"))[
+            "remove_job_tree"
+        ]
+        for backup in backups:
+            remove(backup)
+        print(
+            f"Removed {len(backups)} saved installation(s) for {base.name}.", flush=True
+        )
+
 
 if __name__ == "__main__":
-    install()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    install(cleanup=args.cleanup, force=args.force)

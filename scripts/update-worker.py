@@ -58,6 +58,7 @@ def installations():
             tasks.append((record["Label"], record["ProgramArguments"]))
         folder = Path.home() / "Library/Application Support"
     hosts = {}
+    other_profile = []
     for label, args in sorted(tasks):
         match = re.fullmatch(re.escape(PREFIX) + r"([a-z0-9-]+)\.[0-9]+", label)
         if not match:
@@ -68,6 +69,7 @@ def installations():
             Path(args[args.index(flag) + 1]) for flag in ("--cert", "--key", "--ca")
         )
         if not cert.resolve().is_relative_to((base / "bundles").resolve()):
+            other_profile.append(label)
             continue
         if host not in hosts:
             url = args[args.index("--url") + 1]
@@ -77,6 +79,17 @@ def installations():
         hosts[host][2].append((cert, key, ca))
         hosts[host][3].append(label)
     if not hosts:
+        if WINDOWS:
+            if other_profile:
+                raise SystemExit(
+                    "Registered tasks use credentials outside this Windows profile: "
+                    + ", ".join(other_profile)
+                    + ". Open elevated PowerShell as their Task Scheduler Run As user."
+                )
+            raise SystemExit(
+                "No OpenSpeleo slot tasks are registered on this PC. Run start.cmd cleanup "
+                "from the extracted Windows Runner bundle as the CI user in elevated PowerShell."
+            )
         raise SystemExit("No installed workers found for this account.")
     return hosts
 

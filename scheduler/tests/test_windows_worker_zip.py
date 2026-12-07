@@ -279,6 +279,80 @@ class WindowsWorkerZipTests(unittest.IsolatedAsyncioTestCase):
                         text=True,
                     )
                     self.assertEqual(state.strip(), "Ready")
+
+                # Reproduce stopped services with an abandoned job and a deep,
+                # read-only Cargo source file under the former workspace layout.
+                machine = root / "OpenSpeleo/scheduler" / host
+                slot = machine / "slots/1"
+                marker = slot / ".scheduler-lease"
+                marker.write_text("interrupted-job")
+                workspace = slot / "current-job"
+                deep = workspace / ("a" * 100) / ("b" * 100) / "source.rs"
+                deep.parent.mkdir(parents=True)
+                deep.touch()
+                deep.chmod(0o444)
+                claim = (machine / "enrollment-claim").read_bytes()
+                interrupted = machine.with_name(f".replacing-{uuid4().hex}-{host}")
+                sibling = machine.with_name(f".replacing-{uuid4().hex}-{host}-other")
+                sibling.mkdir()
+                for args in ([], ["--force"]):
+                    if args:
+                        # Power loss after unregistering both tasks and renaming
+                        # the installation, before either replacement task exists.
+                        for n in (1, 2):
+                            await asyncio.to_thread(
+                                subprocess.run,
+                                [
+                                    "schtasks.exe",
+                                    "/Delete",
+                                    "/TN",
+                                    f"org.openspeleo.scheduler.{host}.{n}",
+                                    "/F",
+                                ],
+                                check=True,
+                                capture_output=True,
+                            )
+                        machine.rename(interrupted)
+                        machine.mkdir()  # Partially created replacement.
+                    recover = await asyncio.create_subprocess_exec(
+                        "cmd.exe",
+                        "/d",
+                        "/c",
+                        "start.cmd",
+                        "cleanup",
+                        *args,
+                        cwd=updater.parent,
+                        env={
+                            **os.environ,
+                            "LOCALAPPDATA": str(root),
+                            "PATH": str(Path(sys.executable).parent)
+                            + os.pathsep
+                            + os.environ["PATH"],
+                        },
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                    )
+                    output, _ = await asyncio.wait_for(
+                        recover.communicate(
+                            (host + "\r\n2\r\n").encode() if args else None
+                        ),
+                        timeout=180,
+                    )
+                    if not args:
+                        self.assertNotEqual(recover.returncode, 0)
+                        self.assertIn(b"A worker still owns a local job", output)
+                        self.assertTrue(deep.is_file())
+                    else:
+                        self.assertEqual(
+                            recover.returncode, 0, output.decode(errors="replace")
+                        )
+                        self.assertIn(b"all 2 slots received a heartbeat", output)
+                self.assertFalse(interrupted.exists())
+                self.assertTrue(sibling.is_dir())
+                self.assertFalse(marker.exists())
+                self.assertFalse(workspace.exists())
+                self.assertEqual((machine / "enrollment-claim").read_bytes(), claim)
             finally:
                 if "alias" in locals():
                     for cmd in ("/End", "/Delete"):
