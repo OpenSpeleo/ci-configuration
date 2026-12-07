@@ -18,78 +18,104 @@ jobs:
   prek:
     runs-on: ubuntu-latest
     steps:
-      # v6
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      # v2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      # v2
-      - uses: j178/prek-action@6dd76cd3f10a318f0fb0b7743a9651fda964a551
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: j178/prek-action@v2
         with:
           prek-version: "0.5.9"
           extra-args: --all-files
 
-  test:
+  python-tests:
+    needs: [prek]
+    name: Python tests (${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     runs-on: ubuntu-latest
     steps:
-      # v6
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      # v7
-      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.10"
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       - name: Test Python scheduler
         working-directory: scheduler
         run: uv run --locked python -m unittest discover -s tests
-      - name: Test native runner provisioning
-        run: >-
-          uv run --no-project python -m unittest discover
-          -s scripts/tests/python
 
-  windows-worker:
-    runs-on: windows-latest
+  rust-tests:
+    needs: [prek]
+    name: Rust worker tests (${{ matrix.os }})
+    strategy:
+      matrix: &worker-platforms
+        include:
+          - os: windows-2025
+            pool: ospl-windows-x64
+            binary: ospl-worker.exe
+          - os: macos-15
+            pool: ospl-macos-arm64
+            binary: ospl-worker
+          - os: ubuntu-24.04
+            pool: ospl-linux-x64
+            binary: ospl-worker
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: src-runner
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@v1
         with:
-          version: "0.13.10"
-          python-version: "3.13"
-      - name: Install the Windows compiler cache
-        shell: pwsh
-        run: |
-          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
-            choco install sccache -y --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-      - name: Verify Windows native build paths
-        run: >-
-          uv run --no-project python -m unittest discover
-          -s scripts/tests/python -p test_windows_workspace.py
-      - name: Launch Windows worker setup ZIP
-        working-directory: scheduler
-        run: >-
-          uv run --locked python -m unittest discover -s tests
-          -p test_windows_worker_zip.py
+          toolchain: stable
+      - name: Run Rust unit, CLI, and native service tests
+        run:
+          cargo test --locked --all-targets --all-features -- --include-ignored
+
+  worker-build:
+    needs: [rust-tests, python-tests]
+    name: Build worker (${{ matrix.os }})
+    strategy:
+      matrix: *worker-platforms
+
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: src-runner
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pool }}
+          path: src-runner/target/release/${{ matrix.binary }}
+          if-no-files-found: error
 
   publish:
-    needs: [prek, test, windows-worker]
+    needs: worker-build
     permissions:
       contents: read
       packages: write
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
-      # v6
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      # v4
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ospl-*
+          path: worker-binaries
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
-      # v4
-      - uses: >-
-          docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-      # v4
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -100,8 +126,7 @@ jobs:
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> \
             "$GITHUB_OUTPUT"
-      # v7
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: scheduler/Dockerfile

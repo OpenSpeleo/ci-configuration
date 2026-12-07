@@ -15,7 +15,7 @@
 <div class="split"><section><h2>Queue</h2>{% if queue %}{{ joblist(queue) }}{% elif not activity_loading and not activity_errors %}<p class="empty">No jobs waiting for a runner.</p>{% endif %}</section><section><h2>Currently running</h2>{% if active %}{{ joblist(active) }}{% elif not activity_loading and not activity_errors %}<p class="empty">No running jobs.</p>{% endif %}</section></div>
 <section><h2>Recent completions</h2>{% if recent %}{{ joblist(recent) }}{% elif not activity_loading and not activity_errors %}<p class="empty">No recent completions.</p>{% endif %}</section>
 
-{% if configured and managed %}<section><h2>Worker setup</h2><div class="permission-actions"><a class="permission-button" href="/setup/download/macos">Download macOS Runner</a><a class="permission-button" href="/setup/download/windows">Download Windows Runner</a></div>
+{% if configured and managed %}<section><h2>Worker setup</h2><div class="permission-actions"><a class="permission-button" href="/setup/download/macos">Download macOS Runner</a><a class="permission-button" href="/setup/download/windows">Download Windows Runner</a><a class="permission-button" href="/setup/download/linux">Download Linux Runner</a></div>
 
 {% for host in offline_hosts %}<form action="/setup/workers/{{ host }}/forget" method="post"><button type="submit">Remove offline registration: {{ host }}</button></form>{% endfor %}
 {% if app_permissions_url %}<div class="permission-actions"><a class="permission-button" href="{{ app_permissions_url }}" target="_blank" rel="noopener noreferrer">Adjust GitHub permissions</a>

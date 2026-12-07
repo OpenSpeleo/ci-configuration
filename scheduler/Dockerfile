@@ -8,13 +8,14 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY scheduler/*.py ./
 COPY scheduler/web/ web/
 COPY scheduler/tests/ tests/
-COPY scripts/ /app/scripts/
+COPY worker-binaries/ /app/worker-binaries/
+COPY src-runner/kit/ /app/src-runner/kit/
 RUN uv run --locked --no-sync python -m unittest discover -s tests \
     && useradd --system --uid 10001 --create-home runner \
     && install -d -o runner /var/lib/ospl \
     && chmod +x /app/scheduler/main.py \
     && ln -s /app/scheduler/main.py /scheduler
 ARG WORKER_COMMIT
-RUN printf '%s\n' "$WORKER_COMMIT" > /app/scripts/worker-commit
+RUN printf '%s\n' "$WORKER_COMMIT" > /app/src-runner/kit/worker-commit
 USER 10001
 ENTRYPOINT ["uv", "run", "--locked", "--no-sync", "python", "main.py"]

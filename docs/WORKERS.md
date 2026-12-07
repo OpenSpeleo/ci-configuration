@@ -51,7 +51,7 @@ On each Windows runner machine, open x64 Administrator PowerShell in the
 repository checkout and provision the host tools:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-windows-runner.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup-windows-runner.ps1
 ```
 
 Drain jobs before provisioning. The script installs the MSVC/Windows SDK and
@@ -62,12 +62,12 @@ the tools and a checksum-verified `rustup-init.exe` on the machine PATH. Each
 job installs its own Rust toolchain and Cargo proxies. Windows Firewall permits
 outbound connections to the CI LAN.
 
-The script grants **Create symbolic links** to the configured S4U task user and
-Network Service. It reads the account from existing worker tasks or uses the
-provisioning account on a fresh host. Supply `-ScheduledUser 'DOMAIN\ci'` if the
-new tasks will use a different account. Restart the idle tasks so their limited
-startup tokens see the new right and PATH. Verify symlink creation, tool paths,
-compilation and packaging in a real scheduled job on each host.
+The script grants **Create symbolic links** to the configured S4U task user. It
+reads the account from existing worker tasks or uses the provisioning account on
+a fresh host. Supply `-ScheduledUser 'DOMAIN\ci'` if the new tasks will use a
+different account. Restart the idle tasks so their limited startup tokens see
+the new right and PATH. Verify symlink creation, tool paths, compilation and
+packaging in a real scheduled job on each host.
 [Scheduled worker installation and updates](START.md)
 
 ## Optional Windows base VM
@@ -144,20 +144,18 @@ and verify cleanup isolation.
 
 Start the host sampler as the CI user before dispatch. Keep it running until
 both listeners finish their cache and artifact post-actions and both slot trees
-have been reclaimed. Keep the output outside all job trees. On the Mac, set
-`worker_name` to the enrolled machine name and run:
+have been reclaimed. Keep the output outside all job trees. On the Mac, run:
 
 ```sh
-python3 scripts/measure-worker-capacity.py \
-  --slots "$HOME/Library/Application Support/OpenSpeleo/scheduler/$worker_name/slots" \
+python3 tools/measure-worker-capacity.py \
+  --slots "$HOME/Library/Application Support/OpenSpeleo/worker/slots" \
   --output "$HOME/worker-capacity.jsonl"
 ```
 
-On Windows, set `$WorkerName` to the enrolled machine name and run in
-PowerShell:
+On Windows, run in PowerShell:
 
 ```powershell
-python scripts/measure-worker-capacity.py --slots "$env:LOCALAPPDATA\OpenSpeleo\scheduler\$WorkerName\slots" --output "$env:TEMP\worker-capacity.jsonl"
+python tools/measure-worker-capacity.py --slots "$env:LOCALAPPDATA\OpenSpeleo\worker\slots" --output "$env:TEMP\worker-capacity.jsonl"
 ```
 
 Ctrl+C ends sampling. Use `--duration-seconds` for a bounded recording. Every

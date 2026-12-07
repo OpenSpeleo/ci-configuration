@@ -7,11 +7,8 @@
 !scheduler/web/*
 !scheduler/tests/
 !scheduler/tests/*.py
-!scripts/
-!scripts/start.cmd
-!scripts/start.ps1
-!scripts/start.sh
-!scripts/*scheduled*.py
-!scripts/setup-ci-runner.py
-!scripts/ci-runner-packages.json
-!scripts/ci-runner-cleanup.py
+!src-runner/
+!src-runner/kit/
+!src-runner/kit/*
+!worker-binaries/
+!worker-binaries/**

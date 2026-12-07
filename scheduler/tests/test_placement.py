@@ -62,13 +62,8 @@ class PlacementTests(unittest.IsolatedAsyncioTestCase):
     ):
         store = Inventory(self.path, {"host": {"pool": POOLS[0], "slots": 2}})
         pool = POOLS[0]
-        store.db.executescript("""
-        CREATE TABLE placement(pool TEXT,active TEXT,desired TEXT,parking INTEGER);
-        CREATE TABLE placement_sets(pool TEXT,scope TEXT,target TEXT,group_id INTEGER,set_id INTEGER);
-        INSERT INTO placement VALUES('ospl-macos-arm64','legacy','legacy',0);
-        INSERT INTO placement_sets VALUES('ospl-macos-arm64','legacy','https://github.com/example/old',1,2);
-        UPDATE slots SET lease='busy' WHERE slot=1;
-        """)
+        with store.db:
+            store.db.execute("UPDATE slots SET lease='busy' WHERE slot=1")
         store.db.close()
         cfg = {"github_url": "https://github.com/example/old"}
         p = self.open(cfg)

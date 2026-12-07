@@ -160,18 +160,17 @@ class RepositoryAccess:
             );
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(fleet_binding)")}
-        if "legacy_seeded" in columns:
-            # Discard an interrupted automatic grant. An explicit dashboard
-            # operation for any repository remains durable across restarts.
-            with db:
-                db.execute("""
-                    UPDATE fleet_repositories SET pending=0,desired=NULL,revision=revision+1
-                    WHERE pending AND desired=1 AND id IN (
-                        SELECT legacy_repository_id FROM fleet_binding WHERE legacy_seeded=0
-                    )
-                """)
-                db.execute("ALTER TABLE fleet_binding DROP COLUMN legacy_repository_id")
-                db.execute("ALTER TABLE fleet_binding DROP COLUMN legacy_seeded")
+        if columns != {
+            "singleton",
+            "installation_id",
+            "organization_id",
+            "organization",
+            "group_name",
+            "group_id",
+            "app_permissions_url",
+            "verified_at",
+        }:
+            raise ValueError("Unsupported fleet binding schema")
 
     @property
     def binding(self):

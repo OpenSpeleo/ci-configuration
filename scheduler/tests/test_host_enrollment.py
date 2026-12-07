@@ -1,8 +1,6 @@
 """Check enrollment and slot credentials against the worker TLS listener."""
 
-import asyncio
 import io
-import runpy
 import ssl
 import tempfile
 import unittest
@@ -36,6 +34,10 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
             await server.start_server(ssl=tls)
             self.addAsyncCleanup(server.close)
             pool = "ospl-macos-arm64"
+            identity.binary_dir = root / "test-binaries"
+            binary = identity.binary_dir / pool / "ospl-worker"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"worker")
             with zipfile.ZipFile(
                 io.BytesIO(identity.bundle(None, {"pool": pool}))
             ) as archive:
@@ -172,19 +174,13 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
                     ).status,
                     409,
                 )
-                retire = runpy.run_path(str(root / "update-worker.py"))[
-                    "retire_registration"
-                ]
                 for _ in range(2):
-                    await asyncio.to_thread(
-                        retire,
-                        "studio",
-                        str(server.make_url("/")),
-                        [(root / "cert", root / "key", root / "server-ca.pem")],
-                        [],
-                        root,
-                        params["machine"],
+                    response = await http.delete(
+                        unregister,
+                        ssl=named,
+                        headers={"X-Worker-Machine": params["machine"]},
                     )
+                    self.assertEqual(response.status, 204)
                 self.assertEqual(set(store.hosts), {"other"})
                 rebuilt = await http.post(
                     enroll, json=params | {"claim": "b" * 64}, ssl=kit
@@ -204,23 +200,13 @@ class HostEnrollmentTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     store.forget("studio")
                 self.assertEqual((await http.delete(unregister, ssl=named)).status, 403)
-                self.assertEqual(
-                    (
-                        await http.delete(
-                            unregister, ssl=kit, headers={"X-Worker-Claim": "a" * 64}
-                        )
-                    ).status,
-                    403,
-                )
+                self.assertEqual((await http.delete(unregister, ssl=kit)).status, 403)
                 self.assertEqual(
                     (
                         await http.delete(
                             unregister,
-                            ssl=kit,
-                            headers={
-                                "X-Worker-Claim": "b" * 64,
-                                "X-Worker-Machine": params["machine"],
-                            },
+                            ssl=fresh,
+                            headers={"X-Worker-Machine": params["machine"]},
                         )
                     ).status,
                     204,

@@ -27,89 +27,46 @@ file. Set a private password in the file before starting the service. Open
 
 ## Activate scheduler placement
 
-The scheduler opens both listeners in the installation's organization runner
+The scheduler opens the pool listeners in the installation's organization runner
 group. In **Manage repository access**, add the private repositories that may
 use these pools. Existing host enrollments survive a scheduler update. See the
 [NAS upgrade and verification procedure](REPOSITORIES.md).
 
-Choose **Download macOS Runner** or **Download Windows Runner** to download the
-ZIP immediately. Extract it on the worker and launch it as the CI account. On
-macOS run `bash start.sh`. On Windows right-click `start.cmd` and select **Run
-as administrator** under the CI account. The launcher asks for a unique machine
-name and the number of processes. Press Enter at the process prompt to use two.
-Each process serves one job at a time. Setup starts the scheduled tasks and
-waits for each slot to receive a fresh acknowledgement from the NAS. If startup
-fails, the window shows the task result and the latest error from the slot’s
-`agent.log`. Each ZIP contains its client credentials, installer, runner
-supervisor and deployment addresses. The launcher provisions the requested slots
-in per-account directories, starts them, and installs a macOS LaunchAgent for
-each slot at login. Windows slots run in a background session at system startup,
-before sign-in. Windows installation and updates enable the machine-wide Win32
-long-path setting before launching the workers. Windows jobs use short per-slot
-paths under `%USERPROFILE%\.ospl-jobs` for checkouts, build outputs, and
-temporary caches. The worker clears the slot workspace between jobs. Use the
-provisioned Python and build tools already installed on the workers.
+### Install and manage a worker
 
-For a previous manual removal, wait for the heartbeat to expire (30 seconds). In
-**Worker setup**, click **Remove offline registration** for the old machine
-name. This clears its saved name, hardware binding, and ownership claim on the
-NAS. Run the platform installer again to enroll it using the same name.
+Download the matching runner ZIP from **Worker setup** and extract it under the
+CI account. The supported targets are Windows x64, Apple Silicon macOS and
+Ubuntu 24.04 x64. On Windows run `start.cmd` in elevated PowerShell. On macOS
+and Ubuntu run `sh start.sh`. If your extractor stripped executable permissions,
+use `chmod +x ospl-worker` first. Ubuntu installs systemd services with sudo and
+runs the slots as the invoking account. On macOS the slots start at login.
+Windows slots start at boot.
 
-### Update an installed worker
+The scheduler expects the current database schema. Deployments with an older
+schema must migrate it separately before starting this release.
 
-Pull the scheduler image on the NAS with `docker compose up -d --pull always`.
-Run the launcher as the original CI user, using an elevated PowerShell on
-Windows:
+For an existing Python installation, wait for jobs to finish, uninstall with its
+original launcher, then download a fresh kit and enroll again. If a registration
+remains offline after removal, retire it in **Worker setup**. Keep the
+enrollment ZIP private. Only host-specific credentials are needed after
+installation.
 
-- macOS: `./start.sh update`
-- Windows: `.\start.cmd update`
+Run the executable from the extracted kit (`./ospl-worker` or
+`.\ospl-worker.exe`). It locates the installed worker for that account.
 
-Append `--force` to either update command to stop active jobs and replace the
-worker immediately. To stop all slots and their active jobs on this machine
-without updating, run `./start.sh shutdown` on macOS or `.\start.cmd shutdown`
-on Windows. Shutdown works offline and keeps registration and autostart. Slots
-start again at the next macOS login or Windows boot.
+| Command        | Behavior                                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `install`      | Enroll, provision slots, register services and confirm fresh heartbeats.                                                                                      |
+| `status`       | Show each local service state and whether its slot holds a lease.                                                                                             |
+| `start`        | Start stopped slots immediately. Running slots continue serving jobs.                                                                                         |
+| `stop`         | Stop services only when every slot is idle. Autostart remains enabled.                                                                                        |
+| `stop --force` | Stop the services and terminate their active runners and child processes.                                                                                     |
+| `update`       | Get the matching binary and host configuration from the scheduler, restart and verify. Retry busy hosts when idle, or use `--force` to terminate active jobs. |
+| `uninstall`    | Stop services, remove local worker files and retire the host registration.                                                                                    |
 
-### Uninstall the runners on one machine
-
-Run `.\start.cmd uninstall` in elevated PowerShell on Windows or
-`./start.sh uninstall` on macOS as the CI account. The command immediately stops
-the account's OpenSpeleo slot services and their job processes. It unregisters
-startup tasks or LaunchAgents, retires the host names on the NAS, and removes
-installed bundles, host keys, claims, slot logs, job trees and interrupted
-replacement directories. Running jobs are interrupted. Uninstall does not prompt
-for a machine name or start a replacement.
-
-Deploy the scheduler with the host deregistration endpoint before uninstalling.
-A worker can retire only its own registration using its client certificate, or
-its original platform enrollment kit and secret host claim. The scheduler
-revokes the old identity and releases capacity even if an interrupted job left a
-reservation. GitHub job history and machine-wide build tools are retained. If
-the NAS is unavailable or rejects deregistration, the command completes local
-removal, exits with an error, and identifies registrations to check under
-**Worker setup**. Keep a generic platform ZIP to enroll again with a fresh
-identity. A personalized ZIP must be downloaded again after uninstall.
-
-For an older installation, save the current
-[macOS launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.sh)
-or
-[Windows launcher](https://raw.githubusercontent.com/OpenSpeleo/ci-configuration/master/scripts/start.cmd)
-once in a writable folder. On macOS, use `chmod +x start.sh` once after
-downloading. A standalone launcher retrieves its verified updater on first use.
-Subsequent updates refresh the launcher and updater from the scheduler.
-
-Update discovers the worker installations for the CI account and pauses
-scheduling after their jobs finish. If a job is busy, retry after it finishes.
-The updater unregisters the scheduled tasks or LaunchAgents, replaces the worker
-directories, then installs a single machine with the selected name and process
-count. It waits for fresh heartbeats before retiring the other scheduler
-registrations and deleting the old directories. Machine-wide build tools and job
-history are preserved. Enrollment binds each macOS hardware identity or Windows
-installation to one scheduler name. Windows combines its installation
-MachineGuid with the firmware UUID so PCs with the same firmware UUID can enroll
-independently. If legacy names coexist, the updater prefers the single locally
-claimed name or the single custom name over historical defaults. If neither is
-unique, it asks which name to keep before making changes.
+To update the available worker version, first pull the scheduler image on the
+NAS with `docker compose up -d --pull always`. Each image contains the three
+CI-built worker binaries from the same revision.
 
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.
@@ -120,10 +77,10 @@ Download fresh bundles after changing either address.
 Check pool readiness with `docker compose exec scheduler /scheduler ready`.
 Before cutting over production, run **Qualify self-hosted workers** once per
 pool from a revision that targets the scale-set names. Jobs targeting
-`ospl-windows-x64` and `ospl-macos-arm64` use the scheduler. Each available slot
-reports to the NAS, which prefers free slot 1 across eligible machines before
-slot 2, then selects the least occupied host and breaks ties by prior placement.
-A job waits when all eligible slots are busy.
+`ospl-windows-x64`, `ospl-macos-arm64` and `ospl-linux-x64` use the scheduler.
+Each available slot reports to the NAS, which prefers free slot 1 across
+eligible machines before slot 2, then selects the least occupied host and breaks
+ties by prior placement. A job waits when all eligible slots are busy.
 
 ## Operation
 

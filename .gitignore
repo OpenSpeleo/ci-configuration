@@ -6,3 +6,4 @@ __pycache__/
 /config/self-hosted-runner.env
 
 .venv/
+/worker-binaries/

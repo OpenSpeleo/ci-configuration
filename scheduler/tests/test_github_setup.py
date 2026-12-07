@@ -110,7 +110,15 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             server.load_cert_chain(recovered.identities.server("nas.example"))
             setup.inventory = Inventory(root / "scheduler.db", {})
             self.addCleanup(setup.inventory.db.close)
-            for platform, launcher in (("macos", "start.sh"), ("windows", "start.cmd")):
+            setup.identities.binary_dir = root / "test-binaries"
+            for platform, pool, launcher, binary in (
+                ("macos", "ospl-macos-arm64", "start.sh", "ospl-worker"),
+                ("linux", "ospl-linux-x64", "start.sh", "ospl-worker"),
+                ("windows", "ospl-windows-x64", "start.cmd", "ospl-worker.exe"),
+            ):
+                folder = setup.identities.binary_dir / pool
+                folder.mkdir(parents=True)
+                (folder / binary).write_bytes(pool.encode())
                 response = await ui.get("/setup/download/" + platform)
                 self.assertEqual(response.content_type, "application/zip")
                 with zipfile.ZipFile(io.BytesIO(await response.read())) as bundle:
@@ -119,7 +127,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(settings["url"], "https://nas.example:8443")
                     self.assertTrue(bundle.read(launcher))
                     self.assertTrue(bundle.read("enroll.pem"))
-                    self.assertTrue(bundle.read("install-scheduled-host.py"))
+                    self.assertEqual(bundle.read(binary), pool.encode())
             self.assertEqual(setup.inventory.hosts, {})
             setup.inventory.configure("retired", "ospl-windows-x64", 2)
             response = await ui.post(

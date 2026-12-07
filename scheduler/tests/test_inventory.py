@@ -1,4 +1,3 @@
-import runpy
 import tempfile
 import time
 import unittest
@@ -11,26 +10,17 @@ POOL = "ospl-macos-arm64"
 
 
 class InventoryTests(unittest.TestCase):
-    def test_windows_shared_firmware_and_legacy_registration(self):
-        identify = runpy.run_path(
-            str(Path(__file__).resolve().parents[2] / "scripts/worker-machine.py")
-        )["windows_identity"]
+    def test_windows_machine_identity_is_bound_to_one_host(self):
         pool = "ospl-windows-x64"
-        firmware = "12345678-1234-1234-1234-123456789abc"
-        m1 = identify(firmware, "11111111-1111-1111-1111-111111111111")
-        m2 = identify(firmware, "22222222-2222-2222-2222-222222222222")
-        legacy = m1.split(":")[2]
-        self.store.configure("win-runner-m1", pool, 2, claim="old")
-        self.store.db.execute(
-            "INSERT INTO machines VALUES(?,?)", (legacy, "win-runner-m1")
-        )
-        self.store.configure("win-runner-m2", pool, 2, claim="new", machine=m2)
-        self.store.configure("win-runner-m1", pool, 2, claim="old", machine=m1)
-        with self.assertRaisesRegex(ValueError, "win-runner-m2"):
-            self.store.configure("duplicate", pool, 2, claim="other", machine=m2)
+        machine = "win:" + "a" * 64
+        self.store.configure("win-one", pool, 2, claim="first", machine=machine)
+        with self.assertRaisesRegex(ValueError, "win-one"):
+            self.store.configure("duplicate", pool, 2, claim="other", machine=machine)
         self.assertNotIn("duplicate", self.store.hosts)
-        with self.assertRaisesRegex(ValueError, "current Windows Runner ZIP"):
-            self.store.configure("old-client", pool, 2, claim="third", machine=legacy)
+        with self.assertRaisesRegex(ValueError, "Invalid machine identifier"):
+            self.store.configure(
+                "wrong-platform", pool, 2, claim="third", machine="a" * 64
+            )
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -76,9 +66,7 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already running"):
             self.store.begin_update("m1", "other", self.now, force=True)
         self.assertIsNone(self.poll("m1", 2))
-        self.store.replace_machine(
-            "m1", ["m1"], "a" * 64, "owner", self.now, force=True
-        )
+        self.store.confirm_update("m1", "a" * 64, "owner", self.now, force=True)
         self.store.end_update("m1", "owner")
         self.assertEqual(
             self.store.db.execute(

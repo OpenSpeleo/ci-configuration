@@ -6,5 +6,9 @@
   "osx-arm64": {
     "url": "https://github.com/falcondev-oss/github-actions-runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz",
     "sha256": "17b9c442dc677043b22a976da6eca79826a5e970a39cd6ffcc9fd243a7397955"
+  },
+  "linux-x64": {
+    "url": "https://github.com/falcondev-oss/github-actions-runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz",
+    "sha256": "13d35ec05c78c1b0bbd5255b363cd34c464db110ed7759271dfb0a1b1ef57075"
   }
 }

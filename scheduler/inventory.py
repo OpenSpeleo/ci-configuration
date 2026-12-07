@@ -24,7 +24,7 @@ class Inventory:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS slots(host TEXT, slot INTEGER, pool TEXT, seen INTEGER DEFAULT 0,
               available INTEGER DEFAULT 0, lease TEXT DEFAULT '', issued INTEGER DEFAULT 0,
-              finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, PRIMARY KEY(host,slot));
+              finishing INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, worker_commit TEXT NOT NULL DEFAULT '', PRIMARY KEY(host,slot));
             CREATE TABLE IF NOT EXISTS enrolled_hosts(host TEXT PRIMARY KEY, pool TEXT NOT NULL, slots INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS machines(id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS host_epochs(host TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE);
@@ -41,12 +41,6 @@ class Inventory:
             CREATE INDEX IF NOT EXISTS jobs_phase_time ON jobs(phase,updated DESC);
         """)
         with self.db:
-            if "worker_commit" not in {
-                r["name"] for r in self.db.execute("PRAGMA table_info(slots)")
-            }:
-                self.db.execute(
-                    "ALTER TABLE slots ADD COLUMN worker_commit TEXT NOT NULL DEFAULT ''"
-                )
             self.db.execute("UPDATE slots SET available=0")
         registered = {
             r["host"]: {"pool": r["pool"], "slots": r["slots"]}
@@ -71,7 +65,7 @@ class Inventory:
     ):
         if (
             not name
-            or pool not in ("ospl-macos-arm64", "ospl-windows-x64")
+            or pool not in ("ospl-macos-arm64", "ospl-windows-x64", "ospl-linux-x64")
             or type(slots) is not int
             or not 1 <= slots <= 64
         ):
@@ -122,20 +116,9 @@ class Inventory:
         previous = self.db.execute(
             "SELECT id FROM machines WHERE host=?", (host,)
         ).fetchone()
-        if pool == "ospl-windows-x64":
-            match = re.fullmatch(r"win:([a-f0-9]{64}):([a-f0-9]{64})", machine)
-            if not match:
-                if previous and previous[0] == machine:
-                    return
-                raise ValueError(
-                    "Download the current Windows Runner ZIP to identify this Windows installation."
-                )
-            machine = "win:" + match[1]
-            legacy = match[2]
-        else:
-            legacy = None
-            if not re.fullmatch(r"[a-f0-9]{64}", machine):
-                raise ValueError("Invalid macOS hardware identifier")
+        pattern = r"win:[a-f0-9]{64}" if pool == "ospl-windows-x64" else r"[a-f0-9]{64}"
+        if not re.fullmatch(pattern, machine):
+            raise ValueError("Invalid machine identifier")
         owner = self.db.execute(
             "SELECT host FROM machines WHERE id=?", (machine,)
         ).fetchone()
@@ -144,17 +127,8 @@ class Inventory:
                 f"This installation is registered as {owner[0]}, so it cannot also register as {host}."
             )
         if previous and previous[0] != machine:
-            if previous[0] != legacy:
-                raise ValueError(
-                    f"The name {host} belongs to a different installation."
-                )
-            # Enrollment already verified the existing claim or named certificate;
-            # replacement already verified the host's update lease.
-            self.db.execute("UPDATE machines SET id=? WHERE host=?", (machine, host))
-        else:
-            self.db.execute(
-                "INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host)
-            )
+            raise ValueError(f"The name {host} belongs to a different installation.")
+        self.db.execute("INSERT OR IGNORE INTO machines VALUES(?,?)", (machine, host))
 
     def owns_claim(self, host, digest):
         row = self.db.execute(
@@ -228,43 +202,23 @@ class Inventory:
             (host, f"{uuid4().hex}.worker"),
         )
 
-    def replace_machine(self, host, names, machine, owner, now, *, force=False):
-        if host not in names or any(
-            name not in self.hosts
-            or self.hosts[name]["pool"] != self.hosts[host]["pool"]
-            for name in names
-        ):
-            raise ValueError("Invalid replacement registrations")
-        aliases = set(names) - {host}
+    def confirm_update(self, host, machine, owner, now, *, force=False):
         with self.db:
-            for name in names:
-                if not self.db.execute(
-                    "SELECT 1 FROM host_updates WHERE host=? AND owner=? AND expires>?",
-                    (name, owner, now),
-                ).fetchone():
-                    raise ValueError(
-                        "Each registration must authorize this replacement"
-                    )
-                if force:
-                    # The updater has stopped the old services and confirmed the replacements.
-                    self.db.execute(
-                        "UPDATE slots SET lease='',issued=0,confirmed=0,finishing=0 WHERE host=?",
-                        (name,),
-                    )
-                elif self.db.execute(
-                    "SELECT 1 FROM slots WHERE host=? AND lease<>''", (name,)
-                ).fetchone():
-                    raise ValueError("A slot is busy")
+            if not self.db.execute(
+                "SELECT 1 FROM host_updates WHERE host=? AND owner=? AND expires>?",
+                (host, owner, now),
+            ).fetchone():
+                raise ValueError("No matching update in progress")
+            if force:
+                self.db.execute(
+                    "UPDATE slots SET lease='',issued=0,confirmed=0,finishing=0 WHERE host=?",
+                    (host,),
+                )
+            elif self.db.execute(
+                "SELECT 1 FROM slots WHERE host=? AND lease<>''", (host,)
+            ).fetchone():
+                raise ValueError("A slot is busy")
             self.bind_machine(machine, host, self.hosts[host]["pool"])
-            for name in aliases:
-                if self.db.execute(
-                    "SELECT 1 FROM machines WHERE host=?", (name,)
-                ).fetchone():
-                    raise ValueError("Another physical machine owns that registration")
-                self._remove_registration(name)
-        for name in aliases:
-            retired = self.hosts.pop(name)
-            self.capacity[retired["pool"]] -= retired["slots"]
 
     def begin_update(self, host, owner, now, *, force=False):
         with self.db:
@@ -303,7 +257,8 @@ class Inventory:
         return (
             bool(self.capacity)
             and all(self.can_issue(pool) for pool in self.capacity)
-            and set(self.capacity) == self.clients.keys() == {r[0] for r in recent}
+            and self.clients.keys() >= self.capacity.keys()
+            and self.capacity.keys() == {r[0] for r in recent}
         )
 
     def reserve(self, name, report, now):

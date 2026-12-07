@@ -1,0 +1,29 @@
+# ospl-worker
+
+Build from this directory with stable Rust.
+
+```sh
+cargo build --locked --release
+cargo test --locked
+```
+
+The executable is in `target/release`. Run `ospl-worker --help` for the
+commands. The release profile disables optimization and LTO and strips debug
+information.
+
+`cargo test --locked` runs the Rust unit tests and invokes the worker binary
+against temporary installations to exercise each CLI command. The native
+lifecycle suite also installs a real service and tests its interaction with a
+local Rust mTLS scheduler fixture, including forced updates and rollback. Run
+`cargo test --locked --test native_worker -- --ignored` on a host with native
+service management access. CI runs this test on each supported platform.
+
+CI runs the native build and service lifecycle tests on Windows x64, Apple
+Silicon macOS and Ubuntu 24.04 x64. It stages the three artifacts under
+`worker-binaries/<pool>/` before building the scheduler image. For a local
+scheduler image build, populate those directories with the corresponding native
+builds first.
+
+Install from the matching dashboard ZIP, which includes the scheduler address,
+certificates and runner package catalog. See the
+[worker guide](../docs/START.md).

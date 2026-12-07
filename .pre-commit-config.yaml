@@ -21,19 +21,23 @@ repos:
       - id: detect-private-key
 
   # -------------------------
-  # Markdown formatting
+  # Document and configuration formatting
   # -------------------------
   - repo: https://github.com/rbubley/mirrors-prettier
     rev: v3.10.2
     hooks:
       - id: prettier
-        name: prettier markdown
+        name: Format Markdown and YAML
         entry: bun run --bun prettier --write --ignore-unknown
         language: bun
         language_version: system
-        types_or: [markdown]
+        types_or: [markdown, yaml]
         args: [--prose-wrap=always]
-        # args: [--prose-wrap=always, --embedded-language-formatting=off]
+
+  - repo: https://github.com/ComPWA/taplo-pre-commit
+    rev: v0.9.3
+    hooks:
+      - id: taplo-format
 
   # -------------------------
   # CI formatting
@@ -64,9 +68,9 @@ repos:
         # Allow latest image tags and distro-managed APT package versions.
         args:
           - --ignore
-          - DL3007  # Allow `latest` Docker image tags.
+          - DL3007 # Allow `latest` Docker image tags.
           - --ignore
-          - DL3008  # Allow APT packages without explicit version pins.y
+          - DL3008 # Allow APT packages without explicit version pins.y
 
   # ========================================================================= #
   #                           DEPENDENCY MANAGEMENT                           #
@@ -95,7 +99,7 @@ repos:
       - id: ruff-format
 
   - repo: https://github.com/PyCQA/autoflake
-    rev: v2.4.0  # check for the latest version
+    rev: v2.4.0 # check for the latest version
     hooks:
       - id: autoflake
         args:
@@ -106,3 +110,21 @@ repos:
             "--expand-star-imports",
           ]
         additional_dependencies: ["autoflake"]
+
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: Check worker Rust formatting
+        entry: rustfmt --edition 2024 --check --config skip_children=true
+        language: system
+        files: ^src-runner/
+        types: [rust]
+
+      - id: cargo-clippy
+        name: Check and lint worker targets
+        entry: >-
+          cargo clippy --locked --manifest-path src-runner/Cargo.toml
+          --all-targets --all-features -- -D warnings
+        language: system
+        files: ^src-runner/(src/|tests/|Cargo\.(toml|lock)$)
+        pass_filenames: false

@@ -66,7 +66,7 @@ class GitHubSetup:
         ui.router.add_post("/setup/workers/{host}", self.download)
         ui.router.add_post("/setup/workers/{host}/forget", self.forget)
         ui.router.add_get(
-            "/setup/download/{platform:macos|windows}", self.platform_download
+            "/setup/download/{platform:macos|windows|linux}", self.platform_download
         )
 
     async def begin(self, request):
@@ -248,7 +248,11 @@ class GitHubSetup:
                 text="Connect GitHub before downloading a runner."
             )
         platform = request.match_info["platform"]
-        pool = "ospl-windows-x64" if platform == "windows" else "ospl-macos-arm64"
+        pool = {
+            "windows": "ospl-windows-x64",
+            "linux": "ospl-linux-x64",
+            "macos": "ospl-macos-arm64",
+        }[platform]
         return self.worker_zip(None, {"pool": pool})
 
     async def forget(self, request):

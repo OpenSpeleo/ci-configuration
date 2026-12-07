@@ -1,4 +1,4 @@
-"""Listen to the two scale sets in the installation's verified organization group."""
+"""Listen to the native scale sets in the installation's verified organization group."""
 
 import asyncio
 import logging
@@ -9,7 +9,7 @@ from repository_access import AccessError
 from scaleset import SETS, RequestFailed, ScaleSet, listed
 
 logger = logging.getLogger(__name__)
-POOLS = ("ospl-macos-arm64", "ospl-windows-x64")
+POOLS = ("ospl-macos-arm64", "ospl-windows-x64", "ospl-linux-x64")
 
 
 class Placement:
@@ -25,8 +25,6 @@ class Placement:
                 pool TEXT PRIMARY KEY, target TEXT NOT NULL, group_id INTEGER NOT NULL, set_id INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS acquisitions(target TEXT, set_id INTEGER, request INTEGER, repo TEXT, state TEXT, updated INTEGER, PRIMARY KEY(target,set_id,request));
-            DROP TABLE IF EXISTS placement;
-            DROP TABLE IF EXISTS placement_sets;
         """)
 
     def requests(self, repo):

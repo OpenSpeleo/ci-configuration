@@ -85,11 +85,6 @@ class RepositoryDashboardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("ospl-windows-x64</strong> · Connecting", view)
                 self.assertIn("Registration returned HTTP 403", view)
                 self.assertNotIn("/repositories/placement", view)
-            retired = await ui.post(
-                "/repositories/placement",
-                data={"csrf": csrf, "desired": "legacy", "pool": "ospl-windows-x64"},
-            )
-            self.assertEqual(retired.status, 404)
             for action in ("add", "remove"):
                 form = {"selection": "123/5"}
                 self.assertEqual(

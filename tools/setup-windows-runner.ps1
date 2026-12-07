@@ -71,7 +71,7 @@ if (!(Test-Path -LiteralPath $winFlex -PathType Container)) {
     }
 }
 
-# Publish tool paths for startup tasks and legacy services.
+# Publish tool paths for worker startup tasks.
 $gitRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\GitForWindows').InstallPath
 $pythonRoot = (Get-Item 'HKLM:\SOFTWARE\Python\PythonCore\3.12\InstallPath').GetValue('')
 $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
@@ -158,7 +158,7 @@ if (Get-NetFirewallRule -Name $lanRule.Name -PolicyStore PersistentStore -ErrorA
 }
 
 # Preserve existing assignments. The startup task uses the CI user's limited
-# S4U token. Older permanent services use Network Service.
+# S4U token.
 $sidType = [System.Security.Principal.SecurityIdentifier]
 if (!$ScheduledUser) {
     $users = @(Get-ScheduledTask -TaskName 'org.openspeleo.scheduler.*' -ErrorAction SilentlyContinue |
@@ -182,9 +182,8 @@ try {
     $assignment = Select-String -LiteralPath $policy -Pattern '^\s*SeCreateSymbolicLinkPrivilege\s*=\s*(.*)$'
     if (!$assignment) { throw 'Could not read the current Create symbolic links assignment.' }
     $accounts = @($assignment.Matches[0].Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    $missing = @('*S-1-5-20', "*$workerSid" | Where-Object { $_ -notin $accounts })
-    if ($missing.Count) {
-        $accounts += $missing
+    if ("*$workerSid" -notin $accounts) {
+        $accounts += "*$workerSid"
         @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
           '[Privilege Rights]', "SeCreateSymbolicLinkPrivilege = $($accounts -join ',')") |
             Set-Content -LiteralPath $policy -Encoding Unicode

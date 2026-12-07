@@ -1,5 +1,6 @@
 """Provision a deployment-local CA and issue server and per-host TLS identities."""
 
+import hashlib
 import io
 import ipaddress
 import json
@@ -96,6 +97,7 @@ def issue(name, issuer=None, server=False):
 class WorkerIdentity:
     def __init__(self, root):
         self.root = root
+        self.binary_dir = Path(__file__).resolve().parents[1] / "worker-binaries"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = root / "authority.pem"
         if not path.exists():
@@ -139,24 +141,23 @@ class WorkerIdentity:
         )
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
-            scripts = Path(__file__).resolve().parent.parent / "scripts"
-            launcher = (
-                "start.ps1" if config["pool"] == "ospl-windows-x64" else "start.sh"
-            )
-            if launcher == "start.ps1":
-                archive.write(scripts / "start.cmd", "start.cmd")
-            for name in (
-                launcher,
-                "install-scheduled-host.py",
-                "update-worker.py",
-                "worker-machine.py",
-                "run-scheduled-slot.py",
-                "setup-ci-runner.py",
-                "ci-runner-packages.json",
-                "ci-runner-cleanup.py",
-            ):
-                archive.write(scripts / name, name)
-            revision = scripts / "worker-commit"
+            kit = Path(__file__).resolve().parents[1] / "src-runner/kit"
+            pool = config["pool"]
+            if pool not in ("ospl-windows-x64", "ospl-macos-arm64", "ospl-linux-x64"):
+                raise ValueError("Unsupported worker platform")
+            windows = pool == "ospl-windows-x64"
+            launcher = "start.cmd" if windows else "start.sh"
+            archive.write(kit / launcher, launcher)
+            name = "ospl-worker.exe" if windows else "ospl-worker"
+            data = (self.binary_dir / pool / name).read_bytes()
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100755 << 16
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, data)
+            archive.writestr("binary.sha256", hashlib.sha256(data).hexdigest())
+            archive.write(kit / "ci-runner-packages.json", "ci-runner-packages.json")
+            revision = kit / "worker-commit"
             archive.writestr(
                 "worker-commit", revision.read_bytes() if revision.exists() else b""
             )

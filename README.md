@@ -1,14 +1,15 @@
 # OpenSpeleo CI configuration
 
-This repository owns native Windows x64 and macOS ARM64 runner provisioning, the
-NAS cache deployment and the OpenSpeleo runner scheduler.
+This repository owns native Windows x64, macOS ARM64 and Ubuntu x64 runner
+provisioning, the NAS cache deployment and the OpenSpeleo runner scheduler.
 
 | Need                                                      | Start here                                                                                                                |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Build the native worker CLI                               | [Rust worker](src-runner/README.md)                                                                                       |
 | Grant repository access or verify native job placement    | [Repository access and native placement](docs/REPOSITORIES.md)                                                            |
 | Build the scheduler                                       | [Scheduler design and implementation plan](docs/SCHEDULER.md)                                                             |
 | Prepare a Windows host, Apple Silicon host or runner slot | [Worker provisioning](docs/WORKERS.md)                                                                                    |
-| Install Windows build and signing dependencies            | [PowerShell installer](scripts/setup-windows-runner.ps1)                                                                  |
+| Install Windows build and signing dependencies            | [PowerShell installer](tools/setup-windows-runner.ps1)                                                                    |
 | Deploy the LAN results cache                              | [Compose service](docker/actions-cache-server/compose.yaml) and [deployment instructions](docs/WORKERS.md#nas-deployment) |
 
 Copy [compose.yaml](compose.yaml) to the NAS. It contains the dashboard login
@@ -28,14 +29,13 @@ running jobs, host slots and recent completions.
 See [Start the scheduler](docs/START.md) for GitHub App configuration, native
 slot enrollment, and readiness checks.
 
-Run the provisioning tests from the checkout root with
-`python3 -m unittest discover -s scripts/tests/python`.
-
 ## Development checks
 
 With uv, Bun and prek installed, run `prek install` once to enable the commit
 hook. Use `prek run --all-files` to run the same checks as CI. Pull requests to
-`master` run prek and the Python tests. Both must pass to publish the image.
+`master` run prek, scheduler tests, and native worker tests. Run the CLI suite
+locally with
+`cargo test --locked --manifest-path src-runner/Cargo.toml --test cli`.
 
 ## Python scheduler
 

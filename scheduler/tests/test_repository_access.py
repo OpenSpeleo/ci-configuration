@@ -201,32 +201,10 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.members, set())
         self.members.update({3, 5})
         await self.access.refresh()
-        group = self.group.copy()
-        with self.db:
-            self.db.execute(
-                "ALTER TABLE fleet_binding ADD COLUMN legacy_repository_id INTEGER"
-            )
-            self.db.execute(
-                "ALTER TABLE fleet_binding ADD COLUMN legacy_seeded INTEGER NOT NULL DEFAULT 0"
-            )
-            self.db.execute("UPDATE fleet_binding SET legacy_repository_id=73")
-            # Repository 73 was automatically selected by the previous image.
-            # Repository 81 has a pending change explicitly requested in the UI.
-            self.db.execute(
-                "UPDATE fleet_repositories SET desired=1,pending=1 WHERE id IN (73,81)"
-            )
-        self.reopen()
-        await self.access.refresh()
-        self.assertEqual(self.group, group)
-        self.assertEqual(self.members, {3, 5, 81})
-        self.assertEqual(self.writes, [("PUT", 81)])
-        self.assertIsNone(self.row(73)["desired"])
-        self.assertFalse(self.row(73)["pending"])
-        self.assertNotIn("legacy_repository_id", self.access.binding)
-        self.assertNotIn("legacy_seeded", self.access.binding)
-        self.reopen()
-        await self.access.refresh()
-        self.assertEqual(self.writes, [("PUT", 81)])
+        self.db.execute("ALTER TABLE fleet_binding ADD COLUMN unsupported INTEGER")
+        with self.assertRaisesRegex(ValueError, "Unsupported fleet binding schema"):
+            self.reopen()
+        self.assertFalse(self.writes)
 
     async def test_partial_reads_permissions_rate_limit_and_policy(self):
         await self.access.refresh()

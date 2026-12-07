@@ -52,7 +52,7 @@ def agent_app(store, identities=None, worker_zip=None):
             ) or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", name):
                 raise ValueError
             if (
-                pool not in ("ospl-windows-x64", "ospl-macos-arm64")
+                pool not in POOLS
                 or type(slots) is not int
                 or not 1 <= slots <= 64
                 or not isinstance(body.get("machine"), str)
@@ -99,15 +99,11 @@ def agent_app(store, identities=None, worker_zip=None):
         if request.method == "PATCH":
             try:
                 info = await request.json()
-                names, machine = info["hosts"], info["machine"]
-                if (
-                    not isinstance(names, list)
-                    or not all(isinstance(n, str) for n in names)
-                    or not isinstance(machine, str)
-                ):
-                    raise ValueError("Invalid machine replacement")
-                store.replace_machine(
-                    host, names, machine, owner, int(time.time()), force=force
+                machine = info["machine"]
+                if not isinstance(machine, str):
+                    raise TypeError("Invalid machine identifier")
+                store.confirm_update(
+                    host, machine, owner, int(time.time()), force=force
                 )
             except (TypeError, KeyError, ValueError) as exc:
                 raise web.HTTPConflict(text=str(exc)) from None
@@ -120,17 +116,7 @@ def agent_app(store, identities=None, worker_zip=None):
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc)) from None
         try:
-            return worker_zip(
-                host,
-                {
-                    **store.hosts[host],
-                    **(
-                        {"replacement": True}
-                        if request.headers.get("X-Worker-Replace") == "1"
-                        else {"upgrade_client": True}
-                    ),
-                },
-            )
+            return worker_zip(host, store.hosts[host])
         except Exception:
             store.end_update(host, owner)
             raise
@@ -141,14 +127,7 @@ def agent_app(store, identities=None, worker_zip=None):
         if host not in store.hosts:
             return web.Response(status=204)
         if peer != host:
-            # Missing services can leave only the enrollment claim and the platform kit.
-            claim = request.headers.get("X-Worker-Claim", "")
-            if peer != "enroll." + store.hosts[host]["pool"] or not re.fullmatch(
-                "[a-f0-9]{64}", claim
-            ):
-                raise web.HTTPForbidden()
-            if not store.owns_claim(host, hashlib.sha256(claim.encode()).hexdigest()):
-                raise web.HTTPForbidden()
+            raise web.HTTPForbidden()
         try:
             store.unregister(host, machine=request.headers.get("X-Worker-Machine", ""))
         except ValueError as exc:
