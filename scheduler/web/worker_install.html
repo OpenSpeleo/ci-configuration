@@ -1,0 +1,24 @@
+<section class="worker-install" aria-labelledby="install-heading">
+  <h2 id="install-heading">Install a worker</h2>
+  <fieldset class="install-tabs" aria-label="Worker operating system">
+    <input type="radio" name="install-os" id="install-unix" checked>
+    <label for="install-unix">macOS &amp; Linux</label>
+    <input type="radio" name="install-os" id="install-windows">
+    <label for="install-windows">Windows</label>
+    <div class="install-panel">
+      <p class="unix">Run in a terminal on the worker as the CI account.</p>
+      <p class="windows">Run in an elevated PowerShell window on the worker.</p>
+      <div class="install-command">
+        <pre class="unix" tabindex="0"><code>curl -LsSf '{{ install_origin }}/setup/install.sh' | sh</code></pre>
+        <pre class="windows" tabindex="0"><code>powershell -ExecutionPolicy ByPass -c "irm {{ install_origin }}/setup/install.ps1 | iex"</code></pre>
+        <button type="button" id="copy-install" aria-label="Copy command" title="Copy command">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="8" y="8" width="12" height="13" rx="2"/>
+            <path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </fieldset>
+  <p class="note" id="install-feedback" role="status">Sign in with your dashboard credentials when prompted.</p>
+</section>

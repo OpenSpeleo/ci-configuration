@@ -1,5 +1,7 @@
 """Login, browser sessions and read-only views for runner activity."""
 
+import base64
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest, digest
@@ -39,12 +41,39 @@ def application(
     def signed_in(request):
         return sessions.valid(request.cookies.get(COOKIE))
 
+    def valid_credentials(user, secret):
+        valid_user = compare_digest(sha256(user.encode()).digest(), expected_user)
+        return (
+            compare_digest(sha256(secret.encode()).digest(), expected_password)
+            and valid_user
+        )
+
+    def download_login(request):
+        scheme, _, encoded = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            user, secret = (
+                base64.b64decode(encoded, validate=True).decode().split(":", 1)
+            )
+        except ValueError:
+            return False
+        return valid_credentials(user, secret)
+
     def render(name, context, status=200):
         return web.Response(
             text=templates.get_template(name).render(context),
             content_type="text/html",
             status=status,
         )
+
+    def dashboard_origin(request):
+        origin = request.url.origin()
+        if not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", origin.raw_authority):
+            raise web.HTTPBadRequest(text="Invalid dashboard address")
+        if request.headers.get("X-Forwarded-Proto") == "https":
+            origin = origin.with_scheme("https")
+        return str(origin)
 
     @web.middleware
     async def authenticate(request, handler):
@@ -63,6 +92,20 @@ def application(
             )
         ):
             response = web.Response(status=403)
+        elif request.match_info.route.name == "worker-bootstrap":
+            response = await handler(request)
+        elif request.match_info.route.name == "worker-download" and not signed_in(
+            request
+        ):
+            if download_login(request):
+                response = await handler(request)
+            else:
+                response = web.Response(
+                    status=401,
+                    headers={
+                        "WWW-Authenticate": 'Basic realm="Worker setup", charset="UTF-8"'
+                    },
+                )
         elif request.path in ("/login", "/dashboard.css") or signed_in(request):
             request["dashboard_session"] = request.cookies.get(COOKIE)
             response = await handler(request)
@@ -88,11 +131,7 @@ def application(
             return web.Response(status=415)
         form = await request.post()
         user = form.get("username", "")
-        valid_user = compare_digest(sha256(user.encode()).digest(), expected_user)
-        valid_password = compare_digest(
-            sha256(form.get("password", "").encode()).digest(), expected_password
-        )
-        if not (valid_user and valid_password):
+        if not valid_credentials(user, form.get("password", "")):
             return render("login.html", {"error": True, "username": user}, status=401)
         token = sessions.issue(request.cookies.get(COOKIE))
         response = web.Response(status=303, headers={"Location": "/"})
@@ -114,9 +153,19 @@ def application(
         return response
 
     async def page(request):
+        context = {**(setup.status() if setup else {}), **snapshot()}
+        if request.path == "/" and setup and context.get("configured"):
+            context["install_origin"] = dashboard_origin(request)
         return render(
             "index.html" if request.path == "/" else "activity.html",
-            {**(setup.status() if setup else {}), **snapshot()},
+            context,
+        )
+
+    async def bootstrap(request):
+        script = templates.get_template("install." + request.match_info["shell"])
+        return web.Response(
+            text=script.render(origin=dashboard_origin(request)),
+            content_type="text/plain",
         )
 
     def csrf(request):
@@ -218,6 +267,12 @@ def application(
     if setup:
         app[RENDER] = render
         setup.register_routes(app)
+        app.router.add_get(
+            "/setup/install.{shell:sh|ps1}",
+            bootstrap,
+            name="worker-bootstrap",
+            allow_head=False,
+        )
     app.router.add_get("/login", login)
     app.router.add_post("/login", login)
     app.router.add_post("/logout", logout)

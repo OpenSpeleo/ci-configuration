@@ -66,7 +66,10 @@ class GitHubSetup:
         ui.router.add_post("/setup/workers/{host}", self.download)
         ui.router.add_post("/setup/workers/{host}/forget", self.forget)
         ui.router.add_get(
-            "/setup/download/{platform:macos|windows|linux}", self.platform_download
+            "/setup/download/{platform:macos|windows|linux}",
+            self.platform_download,
+            name="worker-download",
+            allow_head=False,
         )
 
     async def begin(self, request):

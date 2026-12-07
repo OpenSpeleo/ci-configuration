@@ -34,25 +34,32 @@ use these pools. Existing host enrollments survive a scheduler update. See the
 
 ### Install and manage a worker
 
-Download the matching runner ZIP from **Worker setup** and extract it under the
-CI account. The supported targets are Windows x64, Apple Silicon macOS and
-Ubuntu 24.04 x64. On Windows run `start.cmd` in elevated PowerShell. On macOS
-and Ubuntu run `sh start.sh`. If your extractor stripped executable permissions,
-use `chmod +x ospl-worker` first. Ubuntu installs systemd services with sudo and
-runs the slots as the invoking account. On macOS the slots start at login.
-Windows slots start at boot.
+Open the dashboard at an address reachable from the worker. Under **Install a
+worker**, select **macOS & Linux** or **Windows** and copy the command. Run it
+as the CI account in a terminal on Apple Silicon macOS or Ubuntu 24.04 x64, or
+in an elevated PowerShell window on Windows x64. Enter the dashboard login when
+prompted, then the worker name and slot count. The script downloads and extracts
+the enrollment ZIP, deletes the archive, runs the installer and removes the
+temporary kit. The same command can be reused on another worker. Use an HTTPS
+dashboard address when connecting across an untrusted network.
+
+Ubuntu installs systemd services with sudo and runs the slots as the invoking
+account. On macOS the slots start at login. Windows slots start at boot.
 
 The scheduler expects the current database schema. Deployments with an older
 schema must migrate it separately before starting this release.
 
 For an existing Python installation, wait for jobs to finish, uninstall with its
-original launcher, then download a fresh kit and enroll again. If a registration
-remains offline after removal, retire it in **Worker setup**. Keep the
-enrollment ZIP private. Only host-specific credentials are needed after
+original launcher, then run the dashboard install command to enroll again. If a
+registration remains offline after removal, retire it in **Worker setup**. Keep
+the enrollment ZIP private. Only host-specific credentials are needed after
 installation.
 
-Run the executable from the extracted kit (`./ospl-worker` or
-`.\ospl-worker.exe`). It locates the installed worker for that account.
+Run management commands with the installed executable for the CI account:
+
+- macOS: `"$HOME/Library/Application Support/OpenSpeleo/worker/ospl-worker"`
+- Linux: `"$HOME/.local/share/OpenSpeleo/worker/ospl-worker"`
+- Windows PowerShell: `& "$env:LOCALAPPDATA\OpenSpeleo\worker\ospl-worker.exe"`
 
 | Command        | Behavior                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -71,8 +78,8 @@ CI-built worker binaries from the same revision.
 The bundle uses the worker-facing NAS hostname saved during registration and
 port 8443. For a different published worker port set `WORKER_PORT` in Compose.
 The default cache URL is HTTP on the same hostname at port 5000. Override it
-with `CUSTOM_ACTIONS_RESULTS_URL` in Compose when the cache runs elsewhere.
-Download fresh bundles after changing either address.
+with `CUSTOM_ACTIONS_RESULTS_URL` in Compose when the cache runs elsewhere. The
+bootstrap command downloads a fresh bundle each time it runs.
 
 Check pool readiness with `docker compose exec scheduler /scheduler ready`.
 Before cutting over production, run **Qualify self-hosted workers** once per

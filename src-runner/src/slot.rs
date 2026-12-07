@@ -271,7 +271,12 @@ pub fn serve(root: &Path, n: u32) -> Result<()> {
             .send_json(report)
         {
             Ok(mut response) => {
-                fs::write(slot.join(".scheduler-heartbeat"), b"")?;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(slot.join(".scheduler-heartbeat"))?
+                    .set_modified(std::time::SystemTime::now())?;
                 if !finished.is_empty() {
                     fs::remove_file(&completion)?;
                     finished.clear();

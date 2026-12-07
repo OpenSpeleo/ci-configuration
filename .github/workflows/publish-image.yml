@@ -51,6 +51,7 @@ jobs:
     needs: [prek]
     name: Rust worker tests (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix: &worker-platforms
         include:
           - os: windows-2025

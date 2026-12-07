@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import ssl
@@ -141,6 +142,70 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.addCleanup(restarted.db.close)
             self.assertNotIn("retired", restarted.hosts)
+
+    async def test_bootstrap_commands_and_authenticated_downloads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            setup = GitHubSetup(Path(temp), None)
+            setup.app = {
+                "worker_host": "nas.example",
+                "html_url": "https://github.com/apps/test",
+            }
+            setup.inventory = Inventory(Path(temp) / "db", {})
+            self.addCleanup(setup.inventory.db.close)
+            setup.identities.binary_dir = Path(temp) / "binaries"
+            for pool in ("ospl-linux-x64", "ospl-macos-arm64", "ospl-windows-x64"):
+                folder = setup.identities.binary_dir / pool
+                folder.mkdir(parents=True)
+                (
+                    folder / ("ospl-worker.exe" if "windows" in pool else "ospl-worker")
+                ).write_bytes(b"worker")
+            app = application("admin", "t:est", lambda: {"configured": True}, setup)
+            async with TestClient(
+                TestServer(app), cookie_jar=CookieJar(unsafe=True)
+            ) as ui:
+                origin = str(ui.make_url("/").origin())
+                for ext in ("sh", "ps1"):
+                    script = await ui.get("/setup/install." + ext)
+                    self.assertEqual(script.status, 200)
+                    self.assertIn(origin + "/setup/download/", await script.text())
+                    self.assertNotIn("t:est", await script.text())
+                headers = {
+                    "Authorization": "Basic "
+                    + base64.b64encode(b"admin:t:est").decode()
+                }
+                for platform in ("macos", "linux", "windows"):
+                    url = "/setup/download/" + platform
+                    self.assertEqual((await ui.get(url)).status, 401)
+                    self.assertEqual(
+                        (
+                            await ui.get(url, headers={"Authorization": "Basic !!!"})
+                        ).status,
+                        401,
+                    )
+                    self.assertEqual(
+                        (
+                            await ui.get(url, headers={"Authorization": "Basic YTpi"})
+                        ).status,
+                        401,
+                    )
+                    response = await ui.get(url, headers=headers)
+                    self.assertEqual(response.status, 200)
+                    with zipfile.ZipFile(io.BytesIO(await response.read())) as kit:
+                        self.assertIn("enroll-key.pem", kit.namelist())
+                self.assertEqual(
+                    (await ui.get("/activity", headers=headers)).status, 401
+                )
+                await ui.post("/login", data={"username": "admin", "password": "t:est"})
+                for _ in range(2):
+                    html = await (
+                        await ui.get("/", headers={"X-Forwarded-Proto": "https"})
+                    ).text()
+                    for ext in ("sh", "ps1"):
+                        self.assertIn(
+                            origin.replace("http:", "https:") + "/setup/install." + ext,
+                            html,
+                        )
+                    self.assertNotIn("t:est", html)
 
     def test_reopening_managed_inventory_preserves_configured_host_identity(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -24,6 +24,6 @@ Silicon macOS and Ubuntu 24.04 x64. It stages the three artifacts under
 scheduler image build, populate those directories with the corresponding native
 builds first.
 
-Install from the matching dashboard ZIP, which includes the scheduler address,
-certificates and runner package catalog. See the
+Copy the command for your platform under **Install a worker** on the dashboard.
+It downloads the enrollment kit and runs the native installer. See the
 [worker guide](../docs/START.md).

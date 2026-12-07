@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -187,6 +187,21 @@ fn native_worker_lifecycle() -> Result<()> {
         Some(&worker.name)
     );
     worker.status(running, "idle")?;
+
+    // An existing heartbeat must advance on subsequent successful syncs.
+    let heartbeat = worker.installed.join("slots/1/.scheduler-heartbeat");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&heartbeat)?
+        .set_modified(SystemTime::UNIX_EPOCH)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while fs::metadata(&heartbeat)?.modified()? == SystemTime::UNIX_EPOCH {
+        ensure!(
+            Instant::now() < deadline,
+            "Existing heartbeat never advanced"
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
 
     let lease = worker.installed.join("slots/1/.scheduler-lease");
     let runner = if fs2::available_space(&worker.installed)? >= 50 * 1024u64.pow(3) {

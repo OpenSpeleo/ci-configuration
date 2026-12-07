@@ -236,7 +236,14 @@ pub fn stop(root: &Path, cfg: &Config, force: bool) -> Result<()> {
     for n in 1..=cfg.slots {
         let name = label(cfg, n);
         if cfg!(windows) {
-            ps(&format!("Stop-ScheduledTask -TaskName '{name}'"))?;
+            ps(&format!(
+                r#"Stop-ScheduledTask -TaskName '{name}'
+                $wait = [Diagnostics.Stopwatch]::StartNew()
+                while ((Get-ScheduledTask -TaskName '{name}').State -in 'Running', 'Queued') {{
+                    if ($wait.Elapsed.TotalSeconds -ge 30) {{ throw 'Timed out stopping {name}' }}
+                    Start-Sleep -Milliseconds 200
+                }}"#
+            ))?;
         } else if cfg!(target_os = "linux") {
             systemctl(&["stop", &name])?;
         } else if state(&name)? != "unloaded" {
@@ -300,14 +307,28 @@ pub fn unregister(cfg: &Config) -> Result<()> {
 pub fn healthy(root: &Path, cfg: &Config, since: SystemTime) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if (1..=cfg.slots).all(|n| {
-            fs::metadata(slot::dir(root, n).join(".scheduler-heartbeat"))
+        let pending = (1..=cfg.slots).find(|&n| {
+            !fs::metadata(slot::dir(root, n).join(".scheduler-heartbeat"))
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t >= since)
-        }) {
+        });
+        let Some(n) = pending else {
             return Ok(());
+        };
+        if Instant::now() >= deadline {
+            let name = label(cfg, n);
+            let status = if cfg!(windows) {
+                ps(&format!(
+                    "$task = Get-ScheduledTask -TaskName '{name}'; '{{0}}, last result 0x{{1:X8}}' -f $task.State, ($task | Get-ScheduledTaskInfo).LastTaskResult"
+                ))
+            } else {
+                state(&name)
+            };
+            bail!(
+                "Worker heartbeat timeout for {name} ({})",
+                status.unwrap_or_else(|e| e.to_string())
+            );
         }
-        ensure!(Instant::now() < deadline, "Worker heartbeat timeout");
         std::thread::sleep(Duration::from_secs(1));
     }
 }

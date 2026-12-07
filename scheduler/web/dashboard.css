@@ -18,3 +18,26 @@
 .management input,.management select,.management button{font:inherit;padding:.4rem .65rem;border:1px solid var(--rule);border-radius:6px;background:var(--surface);color:var(--text)}
 .management button{cursor:pointer;color:var(--bg);background:var(--green)}
 .management :focus-visible{outline:2px solid var(--green);outline-offset:2px}
+
+.worker-install { border-top: 1px solid var(--rule); padding-top: 24px; }
+.install-tabs {
+  min-width: 0; margin: 0; padding: 0; overflow: hidden;
+  border: 1px solid var(--rule); border-radius: 9px; background: var(--surface);
+}
+.install-tabs input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.install-tabs label {
+  display: inline-block; padding: .65rem 1rem; color: var(--muted);
+  cursor: pointer; border-bottom: 2px solid transparent;
+}
+.install-tabs input:checked + label { color: var(--green); border-color: currentColor; }
+.install-tabs input:focus-visible + label { outline: 2px solid var(--green); outline-offset: -4px; }
+.install-panel { border-top: 1px solid var(--rule); padding: 14px 16px; }
+.install-panel .unix, .install-panel .windows { display: none; }
+#install-unix:checked ~ .install-panel .unix,
+#install-windows:checked ~ .install-panel .windows { display: block; }
+.install-panel p { color: var(--muted); font-size: .85rem; }
+.install-command { display: flex; align-items: center; gap: .5rem; margin-top: .65rem; padding: 3px 4px 3px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); }
+.install-command pre { flex: 1; min-width: 0; margin: 0; overflow-x: auto; white-space: pre; }
+.install-command button { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.install-command button:hover, .install-command button:focus-visible { color: var(--green); background: var(--surface); }
+.install-command :focus-visible { outline: 2px solid var(--green); }

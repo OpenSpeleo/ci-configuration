@@ -1,5 +1,26 @@
 const activity = document.getElementById("activity");
 const statusLine = document.getElementById("refresh");
+const installer = document.querySelector(".worker-install");
+if (installer) {
+  const feedback = document.getElementById("install-feedback");
+  const hint = feedback.textContent;
+  installer.addEventListener("change", () => { feedback.textContent = hint; });
+  document.getElementById("copy-install").addEventListener("click", async () => {
+    const panel = document.getElementById("install-windows").checked ? ".windows" : ".unix";
+    const code = installer.querySelector(panel + " code");
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      feedback.textContent = "Command copied.";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      feedback.textContent = document.execCommand("copy") ? "Command copied." : "Command selected. Copy it to your clipboard.";
+    }
+  });
+}
 let previous = null;
 const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "long"});
 function renderTimes() {
@@ -25,6 +46,10 @@ async function refresh() {
     const html = await response.text();
     if (html !== previous) {
       activity.innerHTML = html;
+      if (Boolean(activity.querySelector("#worker-setup")) !== Boolean(installer)) {
+        window.location.reload();
+        return;
+      }
       previous = html;
     }
     statusLine.textContent = "Live · refreshes every 3s";

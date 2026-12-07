@@ -17,11 +17,14 @@ struct Host {
 
 impl Host {
     fn new() -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let worker = Path::new(WORKER);
+        // Keep the fixture on the same filesystem so staging a runnable binary
+        // never opens it for writing while parallel tests spawn processes.
+        let home = tempfile::tempdir_in(worker.parent().unwrap()).unwrap();
         let kit = home.path().join("kit");
         fs::create_dir(&kit).unwrap();
-        let kit = kit.join(Path::new(WORKER).file_name().unwrap());
-        fs::copy(WORKER, &kit).unwrap();
+        let kit = kit.join(worker.file_name().unwrap());
+        fs::hard_link(worker, &kit).unwrap();
         let data = match env::consts::OS {
             "windows" => home.path().to_owned(),
             "macos" => home.path().join("Library/Application Support"),
@@ -67,7 +70,7 @@ impl Host {
     }
 
     fn install_binary(&self) {
-        fs::copy(
+        fs::hard_link(
             &self.kit,
             self.installed.join(self.kit.file_name().unwrap()),
         )
