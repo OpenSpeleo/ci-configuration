@@ -97,7 +97,10 @@ Each scheduled job receives a fresh runner execution directory. Its checkout,
 the listener exits, before the slot accepts more work. Remote Actions cache
 entries remain on the NAS. The host retains its installed tools, runner package,
 supervisor and connection credentials. An upgraded supervisor reclaims the
-previous slot-local work and cache directories on its first idle startup.
+previous slot-local work and cache directories on its first idle startup. The
+job hooks empty the checkout while preserving its directory, because the hook
+shell can have that directory open on Windows. Cleanup failures identify the
+affected entry and fail the job rather than leaving stale contents behind.
 
 The named Docker volume holds slot reservations across container restarts. Each
 native supervisor keeps a local lease marker while its runner executes. If the

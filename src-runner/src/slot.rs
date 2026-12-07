@@ -105,6 +105,24 @@ fn remove_owned_tree(path: &Path) -> io::Result<()> {
     }
     fs::remove_dir_all(path)
 }
+fn remove_owned_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if let Err(error) = fs::remove_file(path) {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.permissions().readonly() {
+            return Err(error);
+        }
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+    } else {
+        return Ok(());
+    }
+    fs::remove_file(path)
+}
 pub fn cleanup(slot: &Path) -> Result<()> {
     let path = workspace(slot)?;
     if path.try_exists()? {
@@ -144,9 +162,32 @@ pub fn clean_workspace() -> Result<()> {
     let checkout = owned.join(path.file_name().unwrap());
     if checkout.try_exists()? {
         ensure!(checkout.canonicalize()? == checkout, "Redirected checkout");
-        remove_owned_tree(&checkout)?;
+        // The hook shell can have the checkout as its working directory. Keep
+        // that directory in place so Windows does not reject its removal.
+        for entry in fs::read_dir(&checkout)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                remove_owned_tree(&path)
+            } else {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if kind.is_symlink() && entry.metadata()?.file_attributes() & 0x10 != 0 {
+                        fs::remove_dir(&path).with_context(|| {
+                            format!("Cleaning checkout entry {}", path.display())
+                        })?;
+                        continue;
+                    }
+                }
+                remove_owned_file(&path)
+            }
+            .with_context(|| format!("Cleaning checkout entry {}", path.display()))?;
+        }
+    } else {
+        fs::create_dir(checkout)?;
     }
-    fs::create_dir(checkout)?;
     Ok(())
 }
 fn launch(slot: &Path, n: u32, cfg: &Config, jit: &str) -> Result<Child> {

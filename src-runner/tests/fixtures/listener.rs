@@ -10,16 +10,29 @@ fn main() {
         let root = std::path::PathBuf::from(env::var_os("CI_RUNNER_ROOT").unwrap());
         let checkout = root.join("_work/example/example");
         std::fs::create_dir_all(&checkout).unwrap();
-        std::fs::write(checkout.join("old"), b"old").unwrap();
-        assert!(
-            Command::new(env::var_os("OSPL_WORKER_EXE").unwrap())
-                .arg("clean-workspace")
-                .env("GITHUB_WORKSPACE", &checkout)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(!checkout.join("old").exists());
+        for hook in [
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED",
+            "ACTIONS_RUNNER_HOOK_JOB_COMPLETED",
+        ] {
+            std::fs::write(checkout.join("old"), b"old").unwrap();
+            let mut command = if cfg!(windows) {
+                let mut command = Command::new("pwsh");
+                command.args(["-NoProfile", "-File"]);
+                command
+            } else {
+                Command::new("sh")
+            };
+            assert!(
+                command
+                    .arg(env::var_os(hook).unwrap())
+                    .env("GITHUB_WORKSPACE", &checkout)
+                    .current_dir(&checkout)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(!checkout.join("old").exists());
+        }
         Command::new(env::current_exe().unwrap())
             .arg("child")
             .status()

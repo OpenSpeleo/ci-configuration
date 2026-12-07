@@ -185,12 +185,15 @@ fn clean_workspace_removes_only_the_requested_checkout() {
     let checkout = root.join("_work/repo/repo");
     fs::create_dir_all(&checkout).unwrap();
     fs::write(checkout.join("old"), "old").unwrap();
+    fs::create_dir(checkout.join("nested")).unwrap();
+    fs::write(checkout.join("nested/file"), "old").unwrap();
     let neighbor = checkout.with_file_name("neighbor");
     fs::write(&neighbor, "keep").unwrap();
     let output = host
         .command(&["clean-workspace"])
         .env("CI_RUNNER_ROOT", &root)
         .env("GITHUB_WORKSPACE", &checkout)
+        .current_dir(&checkout)
         .output()
         .unwrap();
     assert!(
@@ -200,6 +203,34 @@ fn clean_workspace_removes_only_the_requested_checkout() {
     );
     assert_eq!(fs::read_dir(checkout).unwrap().count(), 0);
     assert_eq!(fs::read_to_string(neighbor).unwrap(), "keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn clean_workspace_reports_a_locked_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let host = Host::new();
+    let root = host.home.path().join("job");
+    let checkout = root.join("_work/repo/repo");
+    fs::create_dir_all(&checkout).unwrap();
+    let locked = checkout.join("locked");
+    let handle = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let output = host
+        .command(&["clean-workspace"])
+        .env("CI_RUNNER_ROOT", &root)
+        .env("GITHUB_WORKSPACE", &checkout)
+        .current_dir(&checkout)
+        .output()
+        .unwrap();
+    fails_with(output, "Cleaning checkout entry");
+    drop(handle);
+    assert!(locked.exists());
 }
 
 #[test]
