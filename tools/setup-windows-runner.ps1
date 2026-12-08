@@ -30,7 +30,7 @@ Install-Packages visualstudio2022buildtools
 $atlComponent = 'Microsoft.VisualStudio.Component.VC.ATL'
 Install-Packages visualstudio2022-workload-vctools --package-parameters "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add $atlComponent"
 # TitanMesh Desktop builds minimp4-sys with bindgen, which loads libclang.
-Install-Packages 7zip azure-cli cmake dotnet-8.0-runtime gh git jq llvm make nasm ninja nsis powershell-core python312 strawberryperl webview2-runtime wixtoolset zstandard
+Install-Packages 7zip azure-cli cmake dotnet-8.0-runtime dotnet-8.0-sdk gh git jq llvm make nasm ninja nsis powershell-core python312 strawberryperl webview2-runtime wixtoolset zstandard
 Install-Packages pkgconfiglite --version=0.28 --download-checksum=2038c49d23b5ca19e2218ca89f06df18fe6d870b4c6b54c0498548ef88771f6f --download-checksum-type=sha256
 
 # Publish verified tools only after download and extraction finish. Program
@@ -102,6 +102,11 @@ foreach ($tool in $tools) {
 $runtimes = & dotnet --list-runtimes
 if ($LASTEXITCODE -ne 0 -or !($runtimes -match '^Microsoft\.NETCore\.App 8\.')) {
     throw 'Artifact Signing requires the x64 Microsoft.NETCore.App 8 runtime.'
+}
+# ArtifactSigning installs its sign CLI with dotnet tool, which requires an SDK.
+$sdks = & dotnet --list-sdks
+if ($LASTEXITCODE -ne 0 -or !($sdks -match '^8\.')) {
+    throw 'Artifact Signing requires the x64 .NET 8 SDK to install its signing tool.'
 }
 & "$gitRoot\bin\bash.exe" -ec 'git --version; make --version; echo import tomllib | python3 -; cmake --version; ninja --version; zstd --version'
 if ($LASTEXITCODE -ne 0) { throw 'Git Bash could not run the required build tools.' }

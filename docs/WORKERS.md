@@ -55,12 +55,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup-windows-ru
 ```
 
 Drain jobs before provisioning. The script installs the MSVC/Windows SDK and
-LLVM toolchains, parser tools, Azure CLI, WebView2, NSIS and WiX. It adds the
-x86/x64 C++ ATL component to existing Build Tools installations and verifies
-that the x64 linker can find `atls.lib` on its library search path. It publishes
-the tools and a checksum-verified `rustup-init.exe` on the machine PATH. Each
-job installs its own Rust toolchain and Cargo proxies. Windows Firewall permits
-outbound connections to the CI LAN.
+LLVM toolchains, the .NET SDK and runtime for release signing, parser tools,
+Azure CLI, WebView2, NSIS and WiX. It adds the x86/x64 C++ ATL component to
+existing Build Tools installations and verifies that the x64 linker can find
+`atls.lib` on its library search path. It publishes the tools and a
+checksum-verified `rustup-init.exe` on the machine PATH. Each job installs its
+own Rust toolchain and Cargo proxies. Windows Firewall permits outbound
+connections to the CI LAN.
 
 The script grants **Create symbolic links** to the configured S4U task user. It
 reads the account from existing worker tasks or uses the provisioning account on
